@@ -233,25 +233,40 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
 
     .row-actions {
       display: flex;
-      gap: 6px;
-      flex-wrap: wrap;
+      flex-direction: column;
+      align-items: stretch;
+      gap: 5px;
+      min-width: 170px;
     }
 
     .row-actions form {
       margin: 0;
     }
 
+    .row-actions button {
+      width: 100%;
+      padding: 5px 8px;
+      font-size: 12px;
+    }
+
     .row-actions form.tls-form {
       display: flex;
+      flex-direction: row;
       align-items: center;
-      gap: 6px;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .row-actions form.tls-form button {
+      width: auto;
     }
 
     .row-actions form.tls-form label {
       flex-direction: row;
       align-items: center;
-      gap: 3px;
+      gap: 4px;
       white-space: nowrap;
+      font-size: 11px;
     }
 
     label {
