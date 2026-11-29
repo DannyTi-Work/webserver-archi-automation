@@ -74,6 +74,19 @@ is_valid_domain() {
   [[ "$domain" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)+$ ]]
 }
 
+# user and primary group of the nginx *worker* process. nginx.org packages run
+# as 'nginx'; the Ubuntu package runs as 'www-data'. Used for FPM socket
+# ownership and per-user docroot groups so only nginx can connect/read.
+# Prints: "<user> <group>"
+nginx_runtime_identity() {
+  local user group
+  user="$(awk '$1 == "user" && $2 != ";" { gsub(/;/, "", $2); print $2; exit }' \
+    /etc/nginx/nginx.conf 2>/dev/null || true)"
+  [[ -n "$user" ]] || user="www-data"
+  group="$(id -gn "$user" 2>/dev/null || printf '%s' "$user")"
+  printf '%s %s\n' "$user" "$group"
+}
+
 # Convert a domain to a safe MariaDB identifier, e.g. test1.example.com -> test1_example_com
 domain_slug() {
   local slug="${1//./_}"

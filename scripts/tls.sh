@@ -95,6 +95,20 @@ vhost_conf="/etc/nginx/conf.d/${domain}.conf"
 [[ -f /etc/nginx/sites-available/${domain}.conf ]] && \
   vhost_conf="/etc/nginx/sites-available/${domain}.conf"
 
+# A tenant-owned site MUST keep its own FPM socket when a TLS vhost is rendered
+# from a template. Never fall back to the legacy www socket for such a site.
+site_fpm_socket() {
+  local meta="/var/lib/wsa/sites/${domain}.meta" sock
+  if [[ -f "$meta" ]]; then
+    sock="$(grep -m1 '^FPM_SOCKET=' "$meta" 2>/dev/null | cut -d= -f2-)"
+    if [[ -n "$sock" && -S "$sock" ]]; then
+      printf '%s' "$sock"
+      return 0
+    fi
+  fi
+  ls /run/php/php*-fpm.sock 2>/dev/null | head -1 || true
+}
+
 stale_reason=""
 # Detect a vhost left with SSL directives after the cert was deleted.
 if [[ -f "$vhost_conf" ]] && grep -q 'ssl_certificate' "$vhost_conf" && \
@@ -169,7 +183,7 @@ if [[ -n "$stale_reason" ]]; then
   # the deleted cert. Restore a clean HTTP-only vhost from the template first.
   tpl="${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl"
   [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost.conf.tpl"
-  fpm_socket="$(ls /run/php/php*-fpm.sock 2>/dev/null | head -1 || true)"
+  fpm_socket="$(site_fpm_socket)"
   if [[ -n "$fpm_socket" && -f "$tpl" ]]; then
     # Match add-domain.sh: include www.<domain> only when it resolves here,
     # otherwise the placeholder would be written literally into server_name
@@ -223,7 +237,7 @@ deploy_existing_cert() {
   tpl="${SCRIPT_DIR}/../templates/nginx-vhost-tls.conf.tpl"
   [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost-tls.conf.tpl"
   [[ -f "$tpl" ]] || fail "TLS vhost template missing: templates/nginx-vhost-tls.conf.tpl"
-  fpm="$(ls /run/php/php*-fpm.sock 2>/dev/null | head -1 || true)"
+  fpm="$(site_fpm_socket)"
   [[ -n "$fpm" ]] || fail "no PHP-FPM socket found — was setup.sh run?"
   server_names="$domain"
   [[ " ${domain_args[*]} " == *" -d www.${domain} "* ]] && server_names="${domain} www.${domain}"

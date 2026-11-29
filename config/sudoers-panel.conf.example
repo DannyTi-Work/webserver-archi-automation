@@ -1,14 +1,16 @@
 # config/sudoers-panel.conf.example — sudoers drop-in for the web panel (Phase 8).
 #
 # Install on the VPS (as root):
-#   sed "s|__REPO_ROOT__|$(pwd)|g" config/sudoers-panel.conf.example \
-#     > /etc/sudoers.d/wsa-panel
+#   sed -e "s|__REPO_ROOT__|$(pwd)|g" -e "s|__PANEL_OS_USER__|wsa-panel|g" \
+#     config/sudoers-panel.conf.example > /etc/sudoers.d/wsa-panel
 #   chmod 0440 /etc/sudoers.d/wsa-panel
 #   visudo -c -f /etc/sudoers.d/wsa-panel
 #
-# SECURITY: these specs let the web-server user run the listed scripts as root.
-# The repository directory MUST NOT be writable by www-data — writable scripts
-# would be a direct privilege-escalation path. Each script keeps its own
+# SECURITY: these specs let the dedicated PANEL service account run the listed
+# scripts as root. The grant is deliberately NOT given to www-data: any site
+# still on the shared [www] pool would inherit it. The repository directory
+# MUST NOT be writable by that account — writable scripts would be a direct
+# privilege-escalation path. Each script keeps its own
 # preflight, validation and idempotency checks; the panel adds no new privileges.
 #
 # The '*' wildcard permits any arguments, but actions.php must build argv as an
@@ -20,7 +22,7 @@
 #   prepare-wordpress.sh  -> Fetch WordPress package
 #   smoke.sh              -> Smoke test with a blank domain (checks all sites)
 
-www-data ALL=(root) NOPASSWD: \
+__PANEL_OS_USER__ ALL=(root) NOPASSWD: \
     /usr/bin/bash __REPO_ROOT__/scripts/status.sh *, \
     /usr/bin/bash __REPO_ROOT__/scripts/add-domain.sh *, \
     /usr/bin/bash __REPO_ROOT__/scripts/tls.sh *, \

@@ -55,6 +55,9 @@ HTPASSWD_FILE="$(conf HTPASSWD_FILE || printf '/etc/nginx/.wsa-panel-htpasswd')"
 SESSION_SECRET_FILE="$(conf SESSION_SECRET_FILE || printf '/etc/wsa/panel-session.key')"
 SUDOERS_FILE="$(conf SUDOERS_FILE || printf '/etc/sudoers.d/wsa-panel')"
 ACTION_LOG="$(conf ACTION_LOG || printf '/var/log/wsa-panel/actions.log')"
+PANEL_OS_USER="$(conf PANEL_OS_USER || printf 'wsa-panel')"
+PHP_VER="$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' 2>/dev/null || true)"
+PANEL_POOL="/etc/php/${PHP_VER:-8.6}/fpm/pool.d/${PANEL_OS_USER}.conf"
 
 # Refuse unsafe derived paths before any rm.
 [[ -n "$PANEL_ROOT" && "$PANEL_ROOT" == /* && "$PANEL_ROOT" != "/" ]] || \
@@ -70,6 +73,7 @@ JAIL="/etc/fail2ban/jail.d/wsa-panel.conf"
 HOOK="/etc/letsencrypt/renewal-hooks/deploy/wsa-panel-reload"
 declare -a targets=(
   "$SUDOERS_FILE"
+  "$PANEL_POOL"
   "$VHOST"
   "$JAIL"
   "$HOOK"
@@ -129,6 +133,17 @@ fi
 if run_root test -e "$VHOST" || run_root test -L "$VHOST"; then
   run_root rm -f "$VHOST"
   info "panel vhost removed: $VHOST"
+fi
+
+if run_root test -e "$PANEL_POOL" || run_root test -L "$PANEL_POOL"; then
+  run_root rm -f "$PANEL_POOL"
+  info "panel FPM pool removed: $PANEL_POOL"
+  fpm_bin="$(command -v "php-fpm${PHP_VER}" || command -v php-fpm || true)"
+  fpm_service="php${PHP_VER}-fpm"
+  command -v "php-fpm${PHP_VER}" >/dev/null 2>&1 || fpm_service="php-fpm"
+  if [[ -n "$fpm_bin" ]] && config_test "php-fpm" "$fpm_bin" -t; then
+    reload_service "$fpm_service"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -202,4 +217,5 @@ reload_service nginx
 log ""
 log "== panel uninstall complete =="
 info "sites, their certificates and the LEMP stack were not touched"
+info "panel OS account '$PANEL_OS_USER' and its home were kept (no sudo grant remains)"
 info "backup of removed files: $backup_dir"

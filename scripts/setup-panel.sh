@@ -90,6 +90,9 @@ FAIL2BAN_MAXRETRY="$(conf FAIL2BAN_MAXRETRY || printf '5')"
 FAIL2BAN_FINDTIME="$(conf FAIL2BAN_FINDTIME || printf '600')"
 FAIL2BAN_BANTIME="$(conf FAIL2BAN_BANTIME || printf '3600')"
 PHP_FPM_SOCKET="$(conf PHP_FPM_SOCKET || true)"
+PANEL_OS_USER="$(conf PANEL_OS_USER || printf 'wsa-panel')"
+[[ "$PANEL_OS_USER" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || \
+  fail "invalid PANEL_OS_USER: '${PANEL_OS_USER}'"
 
 is_valid_domain "$PANEL_DOMAIN" || fail "invalid PANEL_DOMAIN: '${PANEL_DOMAIN:-<empty>}'"
 resolved="$(dig +short A "$PANEL_DOMAIN" @8.8.8.8 2>/dev/null | head -1 || true)"
@@ -105,12 +108,62 @@ if [[ -z "$PHP_FPM_SOCKET" ]]; then
   for s in /run/php/php*-fpm.sock; do
     [[ -S "$s" ]] && { PHP_FPM_SOCKET="$s"; break; }
   done
+  [[ -n "$PHP_FPM_SOCKET" && -S "$PHP_FPM_SOCKET" ]] || \
+    fail "no PHP-FPM socket found — was setup.sh run?"
+  if [[ "$PHP_FPM_SOCKET" =~ ^/run/php/php[0-9]+\.[0-9]+-fpm\.sock$ ]]; then
+    info "legacy www socket detected — migrating panel to a dedicated pool"
+    PHP_FPM_SOCKET="/run/php/wsa-panel.sock"
+  fi
 fi
-[[ -n "$PHP_FPM_SOCKET" && -S "$PHP_FPM_SOCKET" ]] || fail "no PHP-FPM socket found — was setup.sh run?"
+[[ -n "$PHP_FPM_SOCKET" && "$PHP_FPM_SOCKET" == /run/php/* ]] || \
+  fail "unsafe PHP_FPM_SOCKET: '${PHP_FPM_SOCKET}'"
 info "PHP-FPM socket: $PHP_FPM_SOCKET"
 
 # ---------------------------------------------------------------------------
-# 2. nginx vhost from template
+# 2. Dedicated panel user + PHP-FPM pool
+# ---------------------------------------------------------------------------
+# The panel must NOT run as www-data: that identity is granted no sudo and is
+# used by any legacy site. This pool gives the panel its own UID/GID and a
+# socket that ONLY the nginx worker can connect to.
+php_ver="$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' 2>/dev/null || true)"
+[[ -n "$php_ver" ]] || fail "could not detect PHP version"
+fpm_bin="$(command -v "php-fpm${php_ver}" || command -v php-fpm || true)"
+[[ -n "$fpm_bin" ]] || fail "php-fpm binary not found"
+fpm_service="php${php_ver}-fpm"
+command -v "php-fpm${php_ver}" >/dev/null 2>&1 || fpm_service="php-fpm"
+pool_conf="/etc/php/${php_ver}/fpm/pool.d/${PANEL_OS_USER}.conf"
+read -r NGINX_USER NGINX_GROUP < <(nginx_runtime_identity)
+
+if ! id -u "$PANEL_OS_USER" >/dev/null 2>&1; then
+  run_root useradd --system --home-dir "/var/lib/${PANEL_OS_USER}" \
+    --shell /usr/sbin/nologin "$PANEL_OS_USER"
+  info "created panel service account: $PANEL_OS_USER"
+fi
+run_root install -d -o "$PANEL_OS_USER" -g "$PANEL_OS_USER" -m 0750 "/var/lib/${PANEL_OS_USER}"
+
+pool_tmp="$(mktemp)"
+cat > "$pool_tmp" <<POOL
+[${PANEL_OS_USER}]
+user = ${PANEL_OS_USER}
+group = ${PANEL_OS_USER}
+listen = ${PHP_FPM_SOCKET}
+listen.owner = ${PANEL_OS_USER}
+listen.group = ${NGINX_GROUP}
+listen.mode = 0660
+pm = ondemand
+pm.max_children = 5
+pm.process_idle_timeout = 10s
+pm.max_requests = 500
+chdir = ${PANEL_ROOT}
+POOL
+run_root install -o root -g root -m 0644 "$pool_tmp" "$pool_conf"
+rm -f "$pool_tmp"
+config_test "php-fpm (panel pool)" "$fpm_bin" -t
+reload_service "$fpm_service"
+info "panel pool $pool_conf on $PHP_FPM_SOCKET (owner $PANEL_OS_USER, group $NGINX_GROUP)"
+
+# ---------------------------------------------------------------------------
+# 2b. nginx vhost from template
 # ---------------------------------------------------------------------------
 tpl="${REPO_ROOT}/templates/nginx-panel.conf.tpl"
 [[ -f "$tpl" ]] || fail "template missing: $tpl"
@@ -129,6 +182,8 @@ sed -e "s|__PANEL_DOMAIN__|${PANEL_DOMAIN}|g" \
     "$tpl" > "$rendered"
 install_if_changed "$rendered" /etc/nginx/conf.d/panel.conf 0644
 rm -f "$rendered"
+config_test "nginx" nginx -t
+reload_service nginx
 
 # ---------------------------------------------------------------------------
 # 3. Panel PHP files, outside every site docroot
@@ -137,24 +192,26 @@ PANEL_PHP_DIR="${PANEL_ROOT%/}${ADMIN_PATH%/}"
 run_root install -d -m 0755 "$PANEL_PHP_DIR"
 for f in bootstrap.php index.php actions.php; do
   [[ -f "${SCRIPT_DIR}/panel/${f}" ]] || fail "panel file missing: scripts/panel/${f}"
-  install_if_changed "${SCRIPT_DIR}/panel/${f}" "${PANEL_PHP_DIR}/${f}" 0644
+  install_if_changed "${SCRIPT_DIR}/panel/${f}" "${PANEL_PHP_DIR}/${f}" 0640
+  run_root chown "root:${PANEL_OS_USER}" "${PANEL_PHP_DIR}/${f}"
+  run_root chmod 0640 "${PANEL_PHP_DIR}/${f}"
 done
 # Tell the copied PHP files where the real checkout lives (config, scripts).
 local_cfg="$(mktemp)"
 ACTION_LOG="$(conf ACTION_LOG || printf '/var/log/wsa-panel/actions.log')"
 printf '<?php\ndefine("WSA_REPO_ROOT", "%s");\ndefine("WSA_PANEL_DOMAIN", "%s");\ndefine("WSA_PANEL_PORT", "%s");\ndefine("WSA_ADMIN_PATH", "%s");\ndefine("WSA_ACTION_LOG", "%s");\n' \
   "$REPO_ROOT" "$PANEL_DOMAIN" "$PANEL_PORT" "$ADMIN_PATH" "$ACTION_LOG" > "$local_cfg"
-run_root install -o root -g www-data -m 0640 "$local_cfg" "${PANEL_PHP_DIR}/config.local.php"
+run_root install -o root -g "$PANEL_OS_USER" -m 0640 "$local_cfg" "${PANEL_PHP_DIR}/config.local.php"
 rm -f "$local_cfg"
 
-# Action log: directory writable by www-data so PHP can append successes and
-# failures. Keep an existing log on re-runs (do not truncate history).
-run_root install -d -o root -g www-data -m 0750 "$(dirname -- "$ACTION_LOG")"
+# Action log: directory writable by the panel account so PHP can append
+# successes and failures. Keep an existing log on re-runs (do not truncate history).
+run_root install -d -o root -g "$PANEL_OS_USER" -m 0750 "$(dirname -- "$ACTION_LOG")"
 if run_root test -e "$ACTION_LOG"; then
-  run_root chown root:www-data "$ACTION_LOG"
-  run_root chmod 0660 "$ACTION_LOG"   # group must be writable: PHP-FPM appends as www-data
+  run_root chown "root:${PANEL_OS_USER}" "$ACTION_LOG"
+  run_root chmod 0660 "$ACTION_LOG"   # group must be writable: panel PHP appends
 else
-  run_root install -o root -g www-data -m 0660 /dev/null "$ACTION_LOG"
+  run_root install -o root -g "$PANEL_OS_USER" -m 0660 /dev/null "$ACTION_LOG"
 fi
 info "panel PHP installed at $PANEL_PHP_DIR (action log: $ACTION_LOG)"
 
@@ -175,7 +232,9 @@ else
     auth_pw="$(gen_password 20)"
   fi
   printf '%s\n' "$auth_pw" | run_root htpasswd -B -i -c "$HTPASSWD_FILE" "$BASIC_AUTH_USER"
-  # nginx worker processes (www-data) open auth_basic_user_file, not the master.
+  # nginx worker processes open auth_basic_user_file, not the master. Keep this
+  # file group-readable by nginx's www-data group; the panel account never
+  # needs it (Basic Auth is enforced by nginx before FastCGI).
   run_root chown root:www-data "$HTPASSWD_FILE"
   run_root chmod 0640 "$HTPASSWD_FILE"
   if [[ -z "${PANEL_PASSWORD:-}" ]]; then
@@ -192,10 +251,12 @@ else
   run_root install -d -m 0750 "$(dirname -- "$SESSION_SECRET_FILE")"
   secret_tmp="$(mktemp)"
   printf '%s\n' "$(gen_password 48)" > "$secret_tmp"
-  run_root install -o root -g www-data -m 0640 "$secret_tmp" "$SESSION_SECRET_FILE"
+  run_root install -o root -g "$PANEL_OS_USER" -m 0640 "$secret_tmp" "$SESSION_SECRET_FILE"
   rm -f "$secret_tmp"
   info "session secret generated: $SESSION_SECRET_FILE"
 fi
+run_root chown "root:${PANEL_OS_USER}" "$SESSION_SECRET_FILE"
+run_root chmod 0640 "$SESSION_SECRET_FILE"
 
 # ---------------------------------------------------------------------------
 # 6. sudoers drop-in limited to the panel-called scripts
@@ -203,7 +264,8 @@ fi
 sudo_src="${REPO_ROOT}/config/sudoers-panel.conf.example"
 [[ -f "$sudo_src" ]] || fail "sudoers template missing: $sudo_src"
 rendered="$(mktemp)"
-sed "s|__REPO_ROOT__|${REPO_ROOT}|g" "$sudo_src" > "$rendered"
+sed -e "s|__REPO_ROOT__|${REPO_ROOT}|g" \
+    -e "s|__PANEL_OS_USER__|${PANEL_OS_USER}|g" "$sudo_src" > "$rendered"
 visudo -c -f "$rendered" >/dev/null 2>&1 || fail "rendered sudoers config failed validation — nothing installed"
 install_if_changed "$rendered" "$SUDOERS_FILE" 0440
 rm -f "$rendered"
@@ -221,11 +283,9 @@ info "UFW allows ${PANEL_PORT}/tcp — open TCP ${PANEL_PORT} in the cloud secur
 # unit uses ProtectSystem=full, which makes /etc read-only; sudo changes the
 # UID but the read-only mount namespace is inherited, so certbot's lock file
 # (/etc/letsencrypt/.certbot.lock) and nginx vhost writes fail with EROFS.
-if [[ "$PHP_FPM_SOCKET" =~ /run/php/php([0-9]+\.[0-9]+)-fpm\.sock$ ]]; then
-  fpm_service="php${BASH_REMATCH[1]}-fpm"
-else
-  fpm_service="php-fpm"
-fi
+# NOTE: this drop-in still applies to the whole PHP-FPM service, which also
+# hosts tenant pools. Unix users/groups remain the primary isolation boundary;
+# a separate systemd service for the panel is a documented follow-up.
 fpm_dropin_dir="/etc/systemd/system/${fpm_service}.service.d"
 fpm_dropin="${fpm_dropin_dir}/10-wsa-panel.conf"
 dropin_tmp="$(mktemp)"

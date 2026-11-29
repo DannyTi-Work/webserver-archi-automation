@@ -66,6 +66,10 @@ php_pool_details() {
   PHPM_FPM_BIN="$(command -v "php-fpm${PHPM_VER}" || command -v php-fpm || true)"
   [[ -n "$PHPM_FPM_BIN" ]] || fail "php-fpm binary not found"
   PHPM_SERVICE="php${PHPM_VER}-fpm"
+  # FPM socket must be reachable ONLY by the nginx worker. On nginx.org that
+  # is 'nginx'; on the Ubuntu package it is 'www-data' (same UID as legacy
+  # sites, so no separation is possible there — documented in PLAN.md).
+  read -r NGINX_USER NGINX_GROUP < <(nginx_runtime_identity)
 }
 
 fpm_gate_and_reload() {
@@ -116,8 +120,8 @@ write_pool() {
 user = ${user}
 group = ${user}
 listen = ${socket}
-listen.owner = www-data
-listen.group = www-data
+listen.owner = ${NGINX_USER}
+listen.group = ${NGINX_GROUP}
 listen.mode = 0660
 pm = ondemand
 pm.max_children = 5
@@ -243,12 +247,22 @@ case "$cmd" in
     home_dir="$(meta_get "$(meta_path "$user")" HOME_DIR)"
     pool="$(meta_get "$(meta_path "$user")" POOL_CONF)"
     [[ -n "$socket" && -n "$pool" ]] || fail "incomplete metadata for user $user"
+    need_write=0
     if [[ ! -f "$pool" ]]; then
+      need_write=1
+    else
+      # Re-render when the socket ownership has drifted (e.g. after upgrading
+      # from www-data-owned sockets to nginx-owned ones).
+      cur_owner="$(grep -m1 '^listen.owner[[:space:]]*=' "$pool" | sed 's/^[^=]*=[[:space:]]*//')"
+      cur_group="$(grep -m1 '^listen.group[[:space:]]*=' "$pool" | sed 's/^[^=]*=[[:space:]]*//')"
+      [[ "$cur_owner" == "$NGINX_USER" && "$cur_group" == "$NGINX_GROUP" ]] || need_write=1
+    fi
+    if (( need_write )); then
       write_pool "$user" "$socket" "${home_dir:-/home/$user}" "$pool"
       fpm_gate_and_reload
-      info "restored missing PHP-FPM pool for $user"
+      info "PHP-FPM pool for $user written (socket owner $NGINX_USER, group $NGINX_GROUP)"
     else
-      info "PHP-FPM pool already present for $user"
+      info "PHP-FPM pool already present and current for $user"
     fi
     id -u "$user" >/dev/null 2>&1 || fail "Linux user $user is missing — recreate the user"
     for _wait in 1 2 3 4 5; do

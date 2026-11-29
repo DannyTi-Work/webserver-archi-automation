@@ -95,6 +95,9 @@ log "== add-domain.sh =="
 # require_root sets the SUDO array used by run_root; load_env is best-effort.
 require_root
 load_env || true
+# nginx worker identity: used for per-user docroot groups so nginx can read
+# static files while www-data and other local users cannot.
+read -r NGINX_USER NGINX_GROUP < <(nginx_runtime_identity)
 
 # Hestia-style owner: use the user's FPM socket, docroot base and DB prefix.
 owner_socket=""
@@ -222,11 +225,15 @@ for i in "${!domains[@]}"; do
   # 2. Docroot.
   run_root mkdir -p "$docroot"
   if [[ -n "$owner" ]]; then
-    run_root chown -R "${owner}:www-data" "$domain_root"
+    # Tenant docroot: owner rwx, nginx group r-x, everyone else nothing.
+    run_root chown -R "${owner}:${NGINX_GROUP}" "$domain_root"
+    run_root find "$domain_root" -type d -exec chmod 0750 {} +
+    run_root find "$domain_root" -type f -exec chmod 0640 {} +
   else
+    # Legacy site: nginx reaches it via its www-data supplementary group.
     run_root chown -R "${doc_owner}:www-data" "$domain_root"
+    run_root chmod -R 755 "$domain_root"
   fi
-  run_root chmod -R 755 "$domain_root"
 
   # 3. App-specific content.
   if [[ "$dom_app" == "wordpress" ]]; then
@@ -240,11 +247,21 @@ for i in "${!domains[@]}"; do
       run_root cp -a "${wp_template}/." "${docroot}/"
       info "WordPress template copied into $docroot"
     fi
-    run_root chown -R "${doc_owner}:www-data" "$docroot"
-    run_root find "$docroot" -type d -exec chmod 0755 {} +
-    run_root find "$docroot" -type f -exec chmod 0644 {} +
+    if [[ -n "$owner" ]]; then
+      run_root chown -R "${doc_owner}:${NGINX_GROUP}" "$docroot"
+      run_root find "$docroot" -type d -exec chmod 0750 {} +
+      run_root find "$docroot" -type f -exec chmod 0640 {} +
+    else
+      run_root chown -R "${doc_owner}:www-data" "$docroot"
+      run_root find "$docroot" -type d -exec chmod 0755 {} +
+      run_root find "$docroot" -type f -exec chmod 0644 {} +
+    fi
 
     wp_config="${docroot}/wp-config.php"
+    # Never let a re-run expose DB credentials via 0644.
+    if run_root test -f "$wp_config"; then
+      run_root chmod 0640 "$wp_config"
+    fi
     if run_root test -f "$wp_config"; then
       # Re-assert the DB password if .env was regenerated but the site config
       # was preserved — otherwise MariaDB and wp-config.php drift apart.
@@ -281,7 +298,9 @@ for i in "${!domains[@]}"; do
         }
         { print }
       ' "$wc_tmp" > "$wc_final"
-      run_root install -o "$doc_owner" -g www-data -m 0640 "$wc_final" "$wp_config"
+      wp_group="www-data"
+      [[ -n "$owner" ]] && wp_group="$NGINX_GROUP"
+      run_root install -o "$doc_owner" -g "$wp_group" -m 0640 "$wc_final" "$wp_config"
       rm -f "$salts_tmp" "$wc_tmp" "$wc_final"
       info "wp-config.php generated for $domain (prefix ${slug}_wp_)"
     fi
@@ -305,7 +324,9 @@ PHP
        run_root cmp -s "$marker_tmp" "${docroot}/index.php"; then
       info "marker file already up to date — skipping"
     else
-      run_root install -o "$doc_owner" -g www-data -m 0644 "$marker_tmp" "${docroot}/index.php"
+      marker_group="www-data"
+      [[ -n "$owner" ]] && marker_group="$NGINX_GROUP"
+      run_root install -o "$doc_owner" -g "$marker_group" -m 0640 "$marker_tmp" "${docroot}/index.php"
       info "marker file created/updated at ${docroot}/index.php"
     fi
     rm -f "$marker_tmp"

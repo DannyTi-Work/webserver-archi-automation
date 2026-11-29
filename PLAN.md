@@ -143,8 +143,19 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 - [ ] Replace the single shared Basic Auth gate with per-user login using the bcrypt hashes in `/var/lib/wsa/users/<user>.htpasswd`: login form, session, role checks in `scripts/panel/actions.php`
 - [ ] Scope the panel to the signed-in user: admin sees all domains/databases/users; a normal `user` only sees and manages resources whose `OWNER` matches. Filter Domains, Databases and the action endpoints, not just the tables
 - [ ] Keep `admin` as a full-access role and document the fallback if a user is suspended or deleted (sessions must not keep working)
-- [ ] Tighten per-user docroots from `0755` to `0750` (`<user>:www-data`) and regular files to `0640`; verify nginx (group `www-data`) and the user's PHP-FPM pool still serve PHP sites after the change
-- [ ] Check the shared PHP-FPM socket permissions and any cross-user reads before calling the isolation complete; note that sites owned by the same user still share one identity
+- [x] Tighten per-user docroots to `0750` and regular files to `0640`. The group is the nginx **worker** group (`nginx` on nginx.org layouts, `www-data` on the Ubuntu package), so only nginx can read static files; `www-data` and other local users cannot. `wp-config.php` is forced back to `0640` on every re-run.
+- [x] Per-user PHP-FPM sockets are now owned by the nginx worker user/group (`listen.owner` / `listen.group`, mode `0660`), so `www-data` can no longer connect to tenant pools or inject a `/tmp/evil.php` FastCGI request. Sites owned by the same user still share one identity (documented limitation).
+
+### Local-attack hardening (implemented)
+
+- [x] Panel PHP-FPM runs as a dedicated system account `wsa-panel`, never `www-data`
+- [x] Dedicated panel pool/socket `/run/php/wsa-panel.sock`, owned `wsa-panel:<nginx-group>` `0660`; only the nginx worker can connect
+- [x] Passwordless sudo grant moved from `www-data` to `wsa-panel` (`config/sudoers-panel.conf.example`, rendered by `setup-panel.sh`)
+- [x] Panel PHP files, `config.local.php`, action log and session secret are `root:wsa-panel`; htpasswd stays `root:www-data` so nginx can still enforce Basic Auth
+- [x] `setup-panel.sh` now gates the panel vhost with `nginx -t` + conditional reload
+- [x] `uninstall-panel.sh` removes the panel pool, reloads FPM/nginx and keeps the (now unprivileged) service account
+- [ ] Move the panel FPM pool into its own systemd service so the `ProtectSystem=no` drop-in no longer applies to tenant pools (follow-up)
+- [ ] Add per-pool `open_basedir` and a private temp/session dir so socket regressions cannot be exploited via `/tmp` (follow-up)
 - [ ] Re-run the core domain / database / user test cycle through the GUI after each change; confirm create, delete, suspend and unsuspend through the real panel, not only CLI harnesses
 
 ## Database management module
@@ -231,7 +242,8 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 - [x] `scripts/panel/actions.php` — action endpoints: add domain, TLS per domain, renew, smoke, remove domain, **Fetch WordPress package** (calls `prepare-wordpress.sh` only — a site is deployed with Add domain, App = wordpress); each calls the existing script through `sudo`, inheriting preflight + idempotency; allow choosing app type (static / wordpress) when adding a domain. Shared session/CSRF/sudo helpers live in `scripts/panel/bootstrap.php`.
 - [x] `scripts/status.sh` — machine-readable state dump: stack state, domains with app type + WP version, cert expiry (via `certbot certificates` or openssl), latest log lines; used by the panel
 - [x] `config/panel.conf.example` — panel options (admin path, port, basic-auth, optional WordPress template path default `/var/lib/wsa/wordpress`); real `panel.conf` is gitignored
-- [ ] Security: passwordless sudo rule limited to the specific script paths; basic auth on the admin path + optional IP restriction; domain args validated by `add-domain.sh` itself; POST actions carry a CSRF token; privileged panel actions run only through the existing sudo-limited scripts
+- [x] Security: passwordless sudo limited to the specific script paths **and granted only to the dedicated `wsa-panel` account** (never `www-data`); Basic Auth on the admin path; CSRF token on POST actions; privileged actions run only through the sudo-limited scripts
+- [ ] Optional IP allowlist for the panel listener (documented as optional; Basic Auth + rate limit + fail2ban are active)
 - [ ] README quick protocols — document the panel URL and how to log in; note the admin path and the Fetch WordPress package action
 
 ---
@@ -291,7 +303,7 @@ Benefits: each step can be run alone, failures are isolated, and adding an actio
 - **Control panels** — hard fail in preflight; they own web config and conflict with generated vhosts.
 - **Forgotten DNS** — the most common "script failure" is DNS not pointing at the VPS; preflight checks `dig` before every TLS step.
 - **Snapshot/reset procedure** — depends on the VPS provider; document the exact steps once known.
-- **PHP-FPM isolation** — phase 1 uses a shared pool; per-domain pools + unix users are a follow-up if stronger isolation is needed.
+- **PHP-FPM isolation** — per-user pools with sockets owned by the nginx worker group, and a dedicated `wsa-panel` account for the panel. `www-data` has no sudo and cannot connect to tenant sockets. A separate systemd service for the panel FPM master and per-pool `open_basedir` remain follow-ups.
 - **Shared WordPress template** — updating the shared template affects only **new** domains; existing sites update via wp-admin / wp-cli.
 - **Execution context** — every action module runs on the VPS itself. No client-side SSH wrapper or remote-install path is planned. Running the scripts on the dev machine (e.g. CachyOS) will correctly fail preflight at the OS / package-manager checks.
 

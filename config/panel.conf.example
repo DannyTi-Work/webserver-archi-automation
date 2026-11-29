@@ -23,8 +23,15 @@ PANEL_PORT="8083"
 # Unguessable URL path for the panel entry files.
 ADMIN_PATH="/_wsa-admin"
 
-# PHP-FPM socket used by the panel location. Leave empty to auto-detect.
-PHP_FPM_SOCKET=""
+# Dedicated OS user that runs the panel's PHP-FPM pool. setup-panel.sh creates
+# it as a system account with a nologin shell and grants IT (not www-data)
+# the scoped sudo rules. www-data must never have this privilege.
+PANEL_OS_USER="wsa-panel"
+
+# PHP-FPM socket used by the panel location. setup-panel.sh installs a dedicated
+# pool for PANEL_OS_USER on this socket. Leave empty on a legacy install to
+# auto-detect the old www socket and migrate to the dedicated one.
+PHP_FPM_SOCKET="/run/php/wsa-panel.sock"
 
 # ---------------------------------------------------------------------------
 # Authentication — Basic Auth is the only gate (no IP allowlist)
