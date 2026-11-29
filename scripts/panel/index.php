@@ -241,6 +241,19 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
       margin: 0;
     }
 
+    .row-actions form.tls-form {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .row-actions form.tls-form label {
+      flex-direction: row;
+      align-items: center;
+      gap: 3px;
+      white-space: nowrap;
+    }
+
     label {
       display: flex;
       flex-direction: column;
@@ -444,6 +457,16 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
                     <input type="hidden" name="domain" value="<?= e($domain['domain'] ?? '') ?>">
                     <button class="button-small button-quiet">Renew dry-run</button>
                   </form>
+                  <form class="tls-form" data-action="tls">
+                    <input type="hidden" name="domain" value="<?= e($domain['domain'] ?? '') ?>">
+                    <label><input type="checkbox" name="staging" value="1"> staging</label>
+                    <button class="button-small button-quiet">Issue TLS</button>
+                  </form>
+                  <form data-action="remove"
+                    data-confirm="<?= e('Remove domain ' . ($domain['domain'] ?? '') . '? This permanently deletes its docroot, logs, database and user.') ?>">
+                    <input type="hidden" name="domain" value="<?= e($domain['domain'] ?? '') ?>">
+                    <button class="button-small button-danger">Remove</button>
+                  </form>
                 </div>
               </td>
             </tr>
@@ -454,8 +477,8 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
   </div>
 
   <div class="card" id="domain-actions-card">
-    <h2>Domain actions</h2>
-    <p class="small">Each action needs a domain. For an existing site, you can copy its name from the Domains table above.</p>
+    <h2>Add domain</h2>
+    <p class="small">Create a new site. Certificate issuance and domain removal are per-domain controls in the Domains table above.</p>
     <div class="grid actions-grid">
       <form class="action" data-action="add">
         <h3>Add domain</h3>
@@ -485,19 +508,6 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
         </label>
         <p class="small">Select an existing database to connect it at deploy time. Selecting a user creates user-prefixed paths, DB names and uses that user's PHP-FPM pool.</p>
         <button>Add domain</button>
-      </form>
-      <form class="action" data-action="tls">
-        <h3>Issue TLS</h3>
-        <p class="small">Issue and install a certificate for this domain only.</p>
-        <label>Domain <input name="domain" required placeholder="example.com"></label>
-        <label><input type="checkbox" name="staging" value="1"> staging (untrusted test cert)</label>
-        <button>Issue TLS</button>
-      </form>
-      <form class="action" data-action="remove">
-        <h3>Remove domain</h3>
-        <p class="small error">Destructive: deletes docroot, logs, database and user. Certificates are left on disk.</p>
-        <label>Domain <input name="domain" required placeholder="example.com"></label>
-        <button class="button-danger">Remove domain</button>
       </form>
     </div>
   </div>
@@ -743,6 +753,7 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
       const form = ev.target.closest('form[data-action]');
       if (!form) return;
       ev.preventDefault();
+      if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) return;
       const payload = {};
       new FormData(form).forEach(function (value, key) {
         if (key !== 'csrf_token') payload[key] = value;
