@@ -33,6 +33,14 @@ function panel_config(): array
         'SESSION_SECRET_FILE' => '/etc/wsa/panel-session.key',
         'WP_TEMPLATE_DIR' => '/var/lib/wsa/wordpress',
         'ACTION_LOG' => defined('WSA_ACTION_LOG') ? WSA_ACTION_LOG : '/var/log/wsa-panel/actions.log',
+        'USERS_DIR' => defined('WSA_USERS_DIR') ? WSA_USERS_DIR : '/var/lib/wsa/users',
+        'SITE_META_DIR' => defined('WSA_SITE_META_DIR') ? WSA_SITE_META_DIR : '/var/lib/wsa/sites',
+        'DB_META_DIR' => defined('WSA_DB_META_DIR') ? WSA_DB_META_DIR : '/var/lib/wsa/databases',
+        'LOGIN_FAILURE_LIMIT' => '5',
+        'LOGIN_LOCKOUT_SECONDS' => '300',
+        // Set to 1 once phpMyAdmin is installed under the panel path. The
+        // session cookie's path covers it, so panel identity carries over.
+        'PHPMYADMIN_ENABLED' => '0',
     ];
 
     $file = PANEL_REPO_ROOT . '/config/panel.conf';
@@ -93,6 +101,217 @@ function csrf_valid(?string $token): bool
         hash_equals($_SESSION['csrf_token'], $token);
 }
 
+/** Validate a managed user name before it is used to build a file path. */
+function panel_valid_user(string $user): bool
+{
+    return (bool) preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $user);
+}
+
+/** Parse a KEY=VALUE metadata file into an associative array. */
+function panel_read_meta(string $path): array
+{
+    $out = [];
+    if (!is_readable($path)) {
+        return $out;
+    }
+    foreach (file($path, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+        $line = trim($line);
+        if ($line === '' || $line[0] === '#' || strpos($line, '=') === false) {
+            continue;
+        }
+        [$key, $value] = explode('=', $line, 2);
+        $out[trim($key)] = trim($value);
+    }
+    return $out;
+}
+
+/** Metadata for one managed user, or null when unknown/invalid. */
+function panel_user_meta(string $user): ?array
+{
+    if (!panel_valid_user($user)) {
+        return null;
+    }
+    $meta = panel_read_meta(panel_config()['USERS_DIR'] . '/' . $user . '.meta');
+    return $meta !== [] ? $meta : null;
+}
+
+/** All managed users, keyed by name, from their metadata files. */
+function panel_users_all(): array
+{
+    $dir = panel_config()['USERS_DIR'];
+    $out = [];
+    foreach (glob($dir . '/*.meta') ?: [] as $path) {
+        $meta = panel_read_meta($path);
+        $name = (string) ($meta['USER'] ?? '');
+        if ($name !== '' && panel_valid_user($name)) {
+            $out[$name] = $meta;
+        }
+    }
+    ksort($out);
+    return $out;
+}
+
+/** bcrypt hash from <user>.htpasswd (the part after the first colon). */
+function panel_user_hash(string $user): ?string
+{
+    if (!panel_valid_user($user)) {
+        return null;
+    }
+    $file = panel_config()['USERS_DIR'] . '/' . $user . '.htpasswd';
+    if (!is_readable($file)) {
+        return null;
+    }
+    $line = trim((string) (file($file, FILE_IGNORE_NEW_LINES) ?: [''])[0]);
+    $pos = strpos($line, ':');
+    return $pos === false ? null : substr($line, $pos + 1);
+}
+
+/** Constant-time-enough bcrypt check; never logs or echoes the password. */
+function panel_verify_password(string $user, string $password): bool
+{
+    $hash = panel_user_hash($user);
+    return $hash !== null && $hash !== '' && password_verify($password, $hash);
+}
+
+/** Record a login outcome in the persisted action log. */
+function panel_login_log(string $user, string $ip, string $outcome): void
+{
+    $args = json_encode(['user' => $user, 'ip' => $ip], JSON_UNESCAPED_SLASHES);
+    action_log('login', $outcome, $outcome === 'success' ? 0 : 1, $args ?: '{}', '', '');
+}
+
+/** True when this source IP has too many recent failed logins. */
+function panel_login_locked(string $ip): bool
+{
+    $limit = max(1, (int) (panel_config()['LOGIN_FAILURE_LIMIT'] ?? 5));
+    $window = max(1, (int) (panel_config()['LOGIN_LOCKOUT_SECONDS'] ?? 300));
+    $failures = 0;
+    foreach (action_log_tail(200) as $entry) {
+        if (($entry['action'] ?? '') !== 'login' || ($entry['outcome'] ?? '') !== 'failure') {
+            continue;
+        }
+        $args = json_decode((string) ($entry['args'] ?? ''), true);
+        $ts = strtotime((string) ($entry['ts'] ?? ''));
+        if (($args['ip'] ?? '') === $ip && $ts !== false && $ts > time() - $window) {
+            $failures++;
+        }
+    }
+    return $failures >= $limit;
+}
+
+/**
+ * Authenticate against the managed user's bcrypt hash. Suspended or deleted
+ * users can never log in. Regenerates the session id on success.
+ */
+function panel_login(string $user, string $password): bool
+{
+    $meta = panel_user_meta($user);
+    if ($meta === null || ($meta['STATE'] ?? '') !== 'active') {
+        return false;
+    }
+    if (!panel_verify_password($user, $password)) {
+        return false;
+    }
+    panel_session();
+    session_regenerate_id(true);
+    $_SESSION['user'] = $user;
+    $_SESSION['role'] = (string) ($meta['ROLE'] ?? 'user');
+    $_SESSION['login_at'] = time();
+    return true;
+}
+
+/** Destroy the current session and its cookie. */
+function panel_logout(): void
+{
+    panel_session();
+    $_SESSION = [];
+    if (ini_get('session.use_cookies')) {
+        $params = session_get_cookie_params();
+        setcookie(
+            session_name(), '', time() - 42000,
+            $params['path'], $params['domain'], $params['secure'], $params['httponly']
+        );
+    }
+    session_destroy();
+}
+
+/**
+ * Re-check the signed-in user on every request. A user suspended or deleted
+ * from the Users tab loses access immediately, even with an existing cookie.
+ */
+function panel_check_session(): void
+{
+    panel_session();
+    if (!isset($_SESSION['user']) || !is_string($_SESSION['user'])) {
+        return;
+    }
+    $meta = panel_user_meta($_SESSION['user']);
+    if ($meta === null || ($meta['STATE'] ?? '') !== 'active') {
+        panel_logout();
+        return;
+    }
+    $_SESSION['role'] = (string) ($meta['ROLE'] ?? 'user');
+}
+
+function panel_current_user(): ?string
+{
+    panel_session();
+    $user = $_SESSION['user'] ?? null;
+    return is_string($user) && $user !== '' ? $user : null;
+}
+
+function panel_is_admin(): bool
+{
+    panel_session();
+    return ($_SESSION['role'] ?? '') === 'admin';
+}
+
+/** Redirect to the login page, or emit a JSON 401 for action endpoints. */
+function panel_require_auth(bool $json = false): void
+{
+    if (panel_current_user() !== null) {
+        return;
+    }
+    if ($json) {
+        json_response(['ok' => false, 'error' => 'authentication required'], 401);
+    }
+    $path = rtrim((string) (panel_config()['ADMIN_PATH'] ?: '/_wsa-admin'), '/');
+    header('Location: ' . $path . '/login.php');
+    exit;
+}
+
+/** Admin may manage anything; a user may only manage its own resources. */
+function panel_can_own(?string $owner): bool
+{
+    if (panel_is_admin()) {
+        return true;
+    }
+    $user = panel_current_user();
+    return $user !== null && $owner !== null && $owner !== '' && $owner === $user;
+}
+
+/** Owner forced onto newly created resources for non-admin users. */
+function panel_forced_owner(): ?string
+{
+    return panel_is_admin() ? null : panel_current_user();
+}
+
+/** Owner recorded in a domain's metadata; null means legacy/admin layout. */
+function panel_domain_owner(string $domain): ?string
+{
+    $meta = panel_read_meta(panel_config()['SITE_META_DIR'] . '/' . $domain . '.meta');
+    $owner = $meta['OWNER'] ?? '';
+    return $owner !== '' ? $owner : null;
+}
+
+/** Owner recorded in a database's metadata; null means legacy/admin layout. */
+function panel_db_owner(string $name): ?string
+{
+    $meta = panel_read_meta(panel_config()['DB_META_DIR'] . '/' . $name . '.meta');
+    $owner = $meta['OWNER'] ?? '';
+    return $owner !== '' ? $owner : null;
+}
+
 /** Emit a JSON response and stop. */
 function json_response(array $data, int $status = 200): void
 {
@@ -147,8 +366,8 @@ function action_log(string $action, string $outcome, int $exit, string $args, st
     @file_put_contents($path, json_encode($entry, JSON_UNESCAPED_SLASHES) . "\n", FILE_APPEND | LOCK_EX);
 }
 
-/** Return the last $limit action-log entries, newest first. */
-function action_log_tail(int $limit = 50): array
+/** Return the last $limit action-log entries, newest first; optionally only one user's. */
+function action_log_tail(int $limit = 50, ?string $user = null): array
 {
     $path = panel_config()['ACTION_LOG'] ?: '/var/log/wsa-panel/actions.log';
     if (!is_readable($path)) {
@@ -162,6 +381,12 @@ function action_log_tail(int $limit = 50): array
     foreach (array_reverse($lines) as $line) {
         $entry = json_decode($line, true);
         if (is_array($entry)) {
+            if ($user !== null) {
+                $args = json_decode((string) ($entry['args'] ?? ''), true);
+                if (!is_array($args) || ($args['user'] ?? '') !== $user) {
+                    continue;
+                }
+            }
             $out[] = $entry;
         }
         if (count($out) >= $limit) {

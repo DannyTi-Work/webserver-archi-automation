@@ -6,9 +6,14 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/bootstrap.php';
 
+panel_check_session();
+panel_require_auth();
+
 $cfg = panel_config();
 $csrf = csrf_token();
-$recentActions = action_log_tail(30);
+$currentUser = (string) panel_current_user();
+$isAdmin = panel_is_admin();
+$recentActions = $isAdmin ? action_log_tail(30) : action_log_tail(30, $currentUser);
 
 // Managed databases live in their own module; load them for the Databases tab.
 $databases = [];
@@ -45,6 +50,20 @@ if ($statusResult[0] !== 0) {
 
 $stack = $state['stack'] ?? [];
 $domains = $state['domains'] ?? [];
+
+// A normal user only ever sees (and can act on) its own resources. Filtering
+// here is presentation only — actions.php repeats the check server-side.
+if (!$isAdmin) {
+  $databases = array_values(array_filter($databases, static function ($row) use ($currentUser): bool {
+    return (string) ($row['owner'] ?? 'admin') === $currentUser;
+  }));
+  $domains = array_values(array_filter($domains, static function ($row) use ($currentUser): bool {
+    return (string) ($row['owner'] ?? 'admin') === $currentUser;
+  }));
+  $users = array_values(array_filter($users, static function ($row) use ($currentUser): bool {
+    return (string) ($row['user'] ?? '') === $currentUser;
+  }));
+}
 
 /** HTML escape helper. */
 function e($value): string
@@ -108,7 +127,21 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
 
     .sub {
       color: var(--muted);
-      margin-bottom: 20px;
+      margin-bottom: 8px;
+    }
+
+    .session {
+      color: var(--muted);
+      font-size: 12px;
+      margin-bottom: 18px;
+    }
+
+    .session strong {
+      color: var(--fg);
+    }
+
+    .session a {
+      color: var(--accent);
     }
 
     .card {
@@ -229,6 +262,17 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
     .button-small {
       padding: 4px 8px;
       font-size: 12px;
+    }
+
+    .link-button {
+      display: inline-block;
+      background: var(--accent);
+      color: #06121f;
+      border-radius: 5px;
+      padding: 6px 12px;
+      font-weight: 600;
+      font-size: 12px;
+      text-decoration: none;
     }
 
     .row-actions {
@@ -359,11 +403,17 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
 
   <h1>WSA Control Panel</h1>
   <div class="sub">Managed on this VPS &middot; <code><?= e($panelUrl) ?></code></div>
+  <div class="session">
+    Signed in as <strong><?= e($currentUser) ?></strong> (<?= $isAdmin ? 'admin' : 'user' ?>)
+    &middot; <a href="logout.php">Sign out</a>
+  </div>
 
   <div class="tabs">
     <button class="tab active" data-tab="domains">Domains</button>
     <button class="tab" data-tab="databases">Databases</button>
-    <button class="tab" data-tab="users">Users</button>
+    <?php if ($isAdmin): ?>
+      <button class="tab" data-tab="users">Users</button>
+    <?php endif; ?>
   </div>
 
   <div id="tab-domains" class="tab-panel">
@@ -514,12 +564,17 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
           </select>
         </label>
         <label>Owner
+          <?php if ($isAdmin): ?>
           <select name="owner">
             <option value="">admin (legacy layout)</option>
             <?php foreach ($users as $u): ?>
               <option value="<?= e((string)($u['user'] ?? '')) ?>"><?= e((string)($u['user'] ?? '')) ?> (<?= e((string)($u['state'] ?? '')) ?>)</option>
             <?php endforeach; ?>
           </select>
+          <?php else: ?>
+          <input type="hidden" name="owner" value="<?= e($currentUser) ?>">
+          <span class="small"><?= e($currentUser) ?> (your account)</span>
+          <?php endif; ?>
         </label>
         <p class="small">Select an existing database to connect it at deploy time. Selecting a user creates user-prefixed paths, DB names and uses that user's PHP-FPM pool.</p>
         <button>Add domain</button>
@@ -532,6 +587,10 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
     <div class="card" id="databases-card">
       <h2>Databases <span class="small">(<?= count($databases) ?>)</span></h2>
       <p class="small">Managed MariaDB databases. Passwords stay in <code>.env</code> (mode 600).</p>
+      <?php if (($cfg['PHPMYADMIN_ENABLED'] ?? '0') === '1'): ?>
+        <p><a class="link-button" href="phpmyadmin/">Open phpMyAdmin</a>
+          <span class="small">— signed in as <?= e($currentUser) ?><?= $isAdmin ? ' (admin: all databases)' : ' (your databases only)' ?></span></p>
+      <?php endif; ?>
       <?php if (empty($databases)): ?>
         <p class="small">No managed databases yet. Create one below.</p>
       <?php else: ?>
@@ -569,12 +628,17 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
           <label>Database name <input name="name" required placeholder="blogdb"></label>
           <label>User (optional) <input name="dbuser" placeholder="defaults to &lt;name&gt;_u"></label>
           <label>Owner
+            <?php if ($isAdmin): ?>
             <select name="owner">
               <option value="">admin (no prefix)</option>
               <?php foreach ($users as $u): ?>
                 <option value="<?= e((string)($u['user'] ?? '')) ?>"><?= e((string)($u['user'] ?? '')) ?> (<?= e((string)($u['state'] ?? '')) ?>)</option>
               <?php endforeach; ?>
             </select>
+            <?php else: ?>
+            <input type="hidden" name="owner" value="<?= e($currentUser) ?>">
+            <span class="small"><?= e($currentUser) ?> (your account)</span>
+            <?php endif; ?>
           </label>
           <button>Create database</button>
         </form>
@@ -596,6 +660,7 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
     </div>
   </div><!-- /tab-databases -->
 
+  <?php if ($isAdmin): ?>
   <div id="tab-users" class="tab-panel" hidden>
     <div class="card" id="users-card">
       <h2>Users <span class="small">(<?= count($users) ?>)</span></h2>
@@ -659,6 +724,7 @@ $panelUrl = 'https://' . $cfg['PANEL_DOMAIN'] . ':' . $cfg['PANEL_PORT'] . $cfg[
       </div>
     </div>
   </div><!-- /tab-users -->
+  <?php endif; ?>
 
   <div class="card">
     <h2>Last action output</h2>

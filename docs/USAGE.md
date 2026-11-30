@@ -143,6 +143,33 @@ bash scripts/databases.sh delete blogdb --yes              # refuses while attac
 `remove-domain.sh --keep-db` removes the site but keeps its database as a
 managed, unattached one. The panel exposes all of this in its **Databases** tab.
 
+## Web panel login
+
+The panel at `https://<PANEL_DOMAIN>:<PANEL_PORT>/_wsa-admin/` uses **per-user
+login**, not a shared Basic Auth password. Enter the username and password of a
+user created with `users.sh create <user>`; the password is checked against that
+user's bcrypt hash in `/var/lib/wsa/users/<user>.htpasswd`. If you created the
+user without `--password`, the generated password is in
+`/var/lib/wsa/users/<user>.password` (mode 600, root only).
+
+- **Admin** (`--role admin`) sees all domains, databases and users, and may run
+  every action, including user management and the all-certificate renew dry-run.
+- **User** (`--role user`) sees and manages only resources whose `OWNER` matches
+  its username. New domains and databases are forced to be owned by that user,
+  whatever the form sends. The Users tab and user-management actions are hidden
+  and rejected.
+- Suspending or deleting a user takes effect immediately: the session is
+  re-checked against the user's `STATE` on every request, so an existing cookie
+  stops working.
+- Failed logins are written to the persistent action log. After
+  `LOGIN_FAILURE_LIMIT` failures from one IP within `LOGIN_LOCKOUT_SECONDS`,
+  further attempts are refused until the window expires.
+
+Because the session cookie is scoped to `/_wsa-admin`, a phpMyAdmin installed
+under `/_wsa-admin/phpmyadmin/` inherits the same panel identity. Its own cookie
+login is still required, using the managed database user and password (the `.env`
+key is reported by `databases.sh --json`).
+
 ## Verifying
 
 ```bash

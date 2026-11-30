@@ -6,6 +6,33 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/bootstrap.php';
 
+// Every action endpoint requires a live per-user session. Suspended/deleted
+// users are logged out by panel_check_session(), so their sessions die too.
+panel_check_session();
+panel_require_auth(true);
+
+$currentUser = (string) panel_current_user();
+$isAdmin = panel_is_admin();
+
+$deny = static function (string $message): void {
+    json_response(['ok' => false, 'error' => $message], 403);
+};
+$admin_only = static function () use ($isAdmin, $deny): void {
+    if (!$isAdmin) {
+        $deny('admin role required');
+    }
+};
+$owner_allowed = static function (?string $owner) use ($isAdmin, $currentUser, $deny): void {
+    if (!$isAdmin && ($owner === null || $owner === '' || $owner !== $currentUser)) {
+        $deny('not allowed for this resource');
+    }
+};
+$forced_owner = static function (string $requested) use ($isAdmin, $currentUser): string {
+    // A normal user cannot create resources for anyone else, whatever the
+    // browser sent. Admin keeps full control of the Owner selector.
+    return $isAdmin ? $requested : $currentUser;
+};
+
 $action = $_GET['action'] ?? ($_POST['action'] ?? '');
 
 // Token endpoint used by index.php to embed the CSRF token in forms.
@@ -55,6 +82,7 @@ $respond = static function (array $result) use ($action, $input): void {
     [$exit, $stdout, $stderr] = $result;
     // Persist EVERY outcome — success and failure alike — for panel inspection.
     $args = json_encode([
+        'user' => $currentUser,
         'domain' => $input['domain'] ?? '',
         'app' => $input['app'] ?? '',
         'staging' => !empty($input['staging']),
@@ -87,7 +115,7 @@ switch ($action) {
             }
             array_push($args, '--db', $db);
         }
-        $owner = trim((string)($input['owner'] ?? ''));
+        $owner = $forced_owner(trim((string)($input['owner'] ?? '')));
         if ($owner !== '') {
             if (!preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $owner)) {
                 json_response(['ok' => false, 'error' => 'invalid user name'], 400);
@@ -99,6 +127,7 @@ switch ($action) {
 
     case 'tls':
         $need_domain($domain);
+        $owner_allowed(panel_domain_owner($domain));
         $env = [];
         if (!empty($input['staging'])) {
             $env['LE_STAGING'] = '1';
@@ -107,12 +136,15 @@ switch ($action) {
         break;
 
     case 'renew':
+        // Checks every certificate lineage — an admin-wide operation.
+        $admin_only();
         $respond(run_privileged('tls', ['--renew-dry-run'], [], 600));
         break;
 
     case 'renew_domain':
         // Per-domain dry-run from the Domains table — only this lineage.
         $need_domain($domain);
+        $owner_allowed(panel_domain_owner($domain));
         $respond(run_privileged('tls', ['--renew-dry-run', $domain], [], 300));
         break;
 
@@ -120,13 +152,18 @@ switch ($action) {
         $args = [];
         if ($domain !== '') {
             $need_domain($domain);
+            $owner_allowed(panel_domain_owner($domain));
             $args[] = $domain;
+        } else {
+            // A domainless smoke run tests all sites on the VPS.
+            $admin_only();
         }
         $respond(run_privileged('smoke', $args, [], 300));
         break;
 
     case 'remove':
         $need_domain($domain);
+        $owner_allowed(panel_domain_owner($domain));
         $respond(run_privileged('remove', [$domain, '--yes']));
         break;
 
@@ -143,7 +180,7 @@ switch ($action) {
             }
             array_push($args, '--user', $dbuser);
         }
-        $owner = trim((string)($input['owner'] ?? ''));
+        $owner = $forced_owner(trim((string)($input['owner'] ?? '')));
         if ($owner !== '') {
             if (!preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $owner)) {
                 json_response(['ok' => false, 'error' => 'invalid user name'], 400);
@@ -158,6 +195,7 @@ switch ($action) {
         if (!preg_match('/^[A-Za-z0-9_]{1,60}$/', $name)) {
             json_response(['ok' => false, 'error' => 'invalid database name'], 400);
         }
+        $owner_allowed(panel_db_owner($name));
         $respond(run_privileged('databases', ['delete', $name, '--yes']));
         break;
 
@@ -167,10 +205,13 @@ switch ($action) {
         if (!preg_match('/^[A-Za-z0-9_]{1,60}$/', $name)) {
             json_response(['ok' => false, 'error' => 'invalid database name'], 400);
         }
+        $owner_allowed(panel_db_owner($name));
+        $owner_allowed(panel_domain_owner($domain));
         $respond(run_privileged('databases', ['attach', $name, $domain]));
         break;
 
     case 'user_create':
+        $admin_only();
         $user = trim((string)($input['user'] ?? ''));
         if (!preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $user)) {
             json_response(['ok' => false, 'error' => 'invalid user name'], 400);
@@ -190,6 +231,7 @@ switch ($action) {
 
     case 'user_suspend':
     case 'user_unsuspend':
+        $admin_only();
         $user = trim((string)($input['user'] ?? ''));
         if (!preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $user)) {
             json_response(['ok' => false, 'error' => 'invalid user name'], 400);
@@ -199,6 +241,7 @@ switch ($action) {
         break;
 
     case 'user_delete':
+        $admin_only();
         $user = trim((string)($input['user'] ?? ''));
         if (!preg_match('/^[a-z][a-z0-9_-]{0,31}$/', $user)) {
             json_response(['ok' => false, 'error' => 'invalid user name'], 400);
@@ -207,6 +250,8 @@ switch ($action) {
         break;
 
     case 'fetch_wp':
+        // Server-wide template refresh — admin only.
+        $admin_only();
         // Only download/refresh the shared template. Deploying a site is done
         // with Add domain (App = wordpress), so this action needs no domain.
         $respond(run_privileged('prepare_wp', [], [], 600));

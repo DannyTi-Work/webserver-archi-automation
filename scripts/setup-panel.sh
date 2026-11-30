@@ -82,6 +82,9 @@ SESSION_SECRET_FILE="$(conf SESSION_SECRET_FILE || printf '/etc/wsa/panel-sessio
 RATE_LIMIT_RATE="$(conf RATE_LIMIT_RATE || printf '10r/m')"
 PANEL_ROOT="$(conf PANEL_ROOT || printf '/srv/wsa-panel/public')"
 WP_TEMPLATE_DIR="$(conf WP_TEMPLATE_DIR || printf '/var/lib/wsa/wordpress')"
+USERS_DIR="$(conf USERS_DIR || printf '/var/lib/wsa/users')"
+SITE_META_DIR="$(conf SITE_META_DIR || printf '/var/lib/wsa/sites')"
+DB_META_DIR="$(conf DB_META_DIR || printf '/var/lib/wsa/databases')"
 PANEL_ACCESS_LOG="$(conf PANEL_ACCESS_LOG || printf '/var/log/nginx/wsa-panel.access.log')"
 PANEL_ERROR_LOG="$(conf PANEL_ERROR_LOG || printf '/var/log/nginx/wsa-panel.error.log')"
 SUDOERS_FILE="$(conf SUDOERS_FILE || printf '/etc/sudoers.d/wsa-panel')"
@@ -190,7 +193,7 @@ reload_service nginx
 # ---------------------------------------------------------------------------
 PANEL_PHP_DIR="${PANEL_ROOT%/}${ADMIN_PATH%/}"
 run_root install -d -m 0755 "$PANEL_PHP_DIR"
-for f in bootstrap.php index.php actions.php; do
+for f in bootstrap.php index.php actions.php login.php logout.php; do
   [[ -f "${SCRIPT_DIR}/panel/${f}" ]] || fail "panel file missing: scripts/panel/${f}"
   install_if_changed "${SCRIPT_DIR}/panel/${f}" "${PANEL_PHP_DIR}/${f}" 0640
   run_root chown "root:${PANEL_OS_USER}" "${PANEL_PHP_DIR}/${f}"
@@ -199,10 +202,22 @@ done
 # Tell the copied PHP files where the real checkout lives (config, scripts).
 local_cfg="$(mktemp)"
 ACTION_LOG="$(conf ACTION_LOG || printf '/var/log/wsa-panel/actions.log')"
-printf '<?php\ndefine("WSA_REPO_ROOT", "%s");\ndefine("WSA_PANEL_DOMAIN", "%s");\ndefine("WSA_PANEL_PORT", "%s");\ndefine("WSA_ADMIN_PATH", "%s");\ndefine("WSA_ACTION_LOG", "%s");\n' \
-  "$REPO_ROOT" "$PANEL_DOMAIN" "$PANEL_PORT" "$ADMIN_PATH" "$ACTION_LOG" > "$local_cfg"
+printf '<?php\ndefine("WSA_REPO_ROOT", "%s");\ndefine("WSA_PANEL_DOMAIN", "%s");\ndefine("WSA_PANEL_PORT", "%s");\ndefine("WSA_ADMIN_PATH", "%s");\ndefine("WSA_ACTION_LOG", "%s");\ndefine("WSA_USERS_DIR", "%s");\ndefine("WSA_SITE_META_DIR", "%s");\ndefine("WSA_DB_META_DIR", "%s");\n' \
+  "$REPO_ROOT" "$PANEL_DOMAIN" "$PANEL_PORT" "$ADMIN_PATH" "$ACTION_LOG" \
+  "$USERS_DIR" "$SITE_META_DIR" "$DB_META_DIR" > "$local_cfg"
 run_root install -o root -g "$PANEL_OS_USER" -m 0640 "$local_cfg" "${PANEL_PHP_DIR}/config.local.php"
 rm -f "$local_cfg"
+
+# Per-user login verifies passwords against these bcrypt hashes as the panel
+# account. Earlier versions created them 0600 root:root, so relax existing
+# files on every run; new users are created with these permissions by users.sh.
+if run_root test -d "$USERS_DIR"; then
+  for hashfile in "$USERS_DIR"/*.htpasswd; do
+    [[ -e "$hashfile" ]] || continue
+    run_root chown "root:${PANEL_OS_USER}" "$hashfile"
+    run_root chmod 0640 "$hashfile"
+  done
+fi
 
 # Action log: directory writable by the panel account so PHP can append
 # successes and failures. Keep an existing log on re-runs (do not truncate history).

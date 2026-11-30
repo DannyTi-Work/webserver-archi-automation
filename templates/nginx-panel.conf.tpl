@@ -8,7 +8,7 @@
 #   __PANEL_ROOT__         panel PHP root, outside every site docroot
 #   __CERT_FULLCHAIN__     /etc/letsencrypt/live/<domain>/fullchain.pem
 #   __CERT_PRIVKEY__       /etc/letsencrypt/live/<domain>/privkey.pem
-#   __HTPASSWD_FILE__      bcrypt htpasswd file (root:root 0640)
+#   __HTPASSWD_FILE__      legacy nginx htpasswd (unused; login.php owns auth)
 #   __PHP_FPM_SOCKET__     PHP-FPM unix socket
 #   __RATE_LIMIT_RATE__    limit_req rate, e.g. 10r/m
 #   __PANEL_ACCESS_LOG__   panel access log
@@ -32,8 +32,9 @@ server {
     access_log __PANEL_ACCESS_LOG__;
     error_log  __PANEL_ERROR_LOG__;
 
-    auth_basic           "WSA Control Panel";
-    auth_basic_user_file __HTPASSWD_FILE__;
+    # No shared Basic Auth: login.php verifies each user's bcrypt hash and the
+    # session cookie is scoped to __ADMIN_PATH__. Users reach only their own
+    # resources; see actions.php for server-side owner checks.
 
     add_header X-Frame-Options "DENY" always;
     add_header X-Content-Type-Options "nosniff" always;

@@ -24,6 +24,14 @@ SITE_META_DIR="/var/lib/wsa/sites"         # domain ownership metadata
 
 valid_user() { [[ "${1:-}" =~ ^[a-z][a-z0-9_-]{0,31}$ ]]; }
 
+# The panel verifies per-user logins by reading these hashes as PANEL_OS_USER.
+panel_group() {
+  local cfg="${REPO_ROOT}/config/panel.conf" value=""
+  [[ -f "$cfg" ]] && value="$(grep -m1 '^PANEL_OS_USER=' "$cfg" 2>/dev/null | cut -d= -f2- || true)"
+  value="${value#\"}"; value="${value%\"}"
+  printf '%s' "${value:-wsa-panel}"
+}
+
 json_escape() {
   printf '%s' "${1:-}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\n' ' '
 }
@@ -222,7 +230,8 @@ case "$cmd" in
     fi
     run_root install -d -m 0700 "$USERS_DIR"
     run_root htpasswd -nbB "$user" "$pass" > "${USERS_DIR}/${user}.htpasswd"
-    run_root chmod 0600 "${USERS_DIR}/${user}.htpasswd"
+    run_root chown "root:$(panel_group)" "${USERS_DIR}/${user}.htpasswd"
+    run_root chmod 0640 "${USERS_DIR}/${user}.htpasswd"
     [[ -f "${USERS_DIR}/${user}.password" ]] && run_root chmod 0600 "${USERS_DIR}/${user}.password"
 
     write_pool "$user" "$socket" "$home_dir" "$pool"
@@ -352,7 +361,8 @@ case "$cmd" in
     require_root
     run_root install -d -m 0700 "$USERS_DIR"
     run_root htpasswd -nbB "$user" "$pass" > "${USERS_DIR}/${user}.htpasswd"
-    run_root chmod 0600 "${USERS_DIR}/${user}.htpasswd"
+    run_root chown "root:$(panel_group)" "${USERS_DIR}/${user}.htpasswd"
+    run_root chmod 0640 "${USERS_DIR}/${user}.htpasswd"
     log "done: password updated for $user"
     ;;
 

@@ -140,9 +140,9 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 
 > Since the password isn't wired to anything yet, the cheapest high-value next step is per-user login — the bcrypt hashes are already there, so it's a login form plus role checks in `actions.php` and filtering the tabs by owner. After that, tightening docroots to `0750` would turn the read isolation on too.
 
-- [ ] Replace the single shared Basic Auth gate with per-user login using the bcrypt hashes in `/var/lib/wsa/users/<user>.htpasswd`: login form, session, role checks in `scripts/panel/actions.php`
-- [ ] Scope the panel to the signed-in user: admin sees all domains/databases/users; a normal `user` only sees and manages resources whose `OWNER` matches. Filter Domains, Databases and the action endpoints, not just the tables
-- [ ] Keep `admin` as a full-access role and document the fallback if a user is suspended or deleted (sessions must not keep working)
+- [x] Replace the single shared Basic Auth gate with per-user login using the bcrypt hashes in `/var/lib/wsa/users/<user>.htpasswd`: `login.php`, `logout.php`, session and role checks in `scripts/panel/actions.php`
+- [x] Scope the panel to the signed-in user: admin sees all domains/databases/users; a normal `user` only sees and manages resources whose `OWNER` matches. Domains, Databases, the user selector and every action endpoint are filtered/checked server-side
+- [x] Keep `admin` as a full-access role; sessions are rechecked against the user's `STATE` on every request, so suspend/delete takes effect immediately. The session cookie path `/_wsa-admin` also carries identity into a future phpMyAdmin under that path
 - [x] Tighten per-user docroots to `0750` and regular files to `0640`. The group is the nginx **worker** group (`nginx` on nginx.org layouts, `www-data` on the Ubuntu package), so only nginx can read static files; `www-data` and other local users cannot. `wp-config.php` is forced back to `0640` on every re-run.
 - [x] Per-user PHP-FPM sockets are now owned by the nginx worker user/group (`listen.owner` / `listen.group`, mode `0660`), so `www-data` can no longer connect to tenant pools or inject a `/tmp/evil.php` FastCGI request. Sites owned by the same user still share one identity (documented limitation).
 
