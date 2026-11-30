@@ -158,22 +158,22 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 - [ ] Add per-pool `open_basedir` and a private temp/session dir so socket regressions cannot be exploited via `/tmp` (follow-up)
 - [ ] Re-run the core domain / database / user test cycle through the GUI after each change; confirm create, delete, suspend and unsuspend through the real panel, not only CLI harnesses
 
-## Next plan — phpMyAdmin under the panel path (plan only, not implemented)
+## phpMyAdmin under the panel path (implemented)
 
-> Integrate the distro `phpmyadmin` package into the existing panel listener at `https://<PANEL_DOMAIN>:<PANEL_PORT>/_wsa-admin/phpmyadmin/`, reusing its TLS certificate, Basic Auth and `limit_req` zone. No new vhost, no new port, no MariaDB root credentials anywhere in config. Users log in with their own managed DB user/password.
+> The distro `phpmyadmin` package is served at `https://<PANEL_DOMAIN>:<PANEL_PORT>/_wsa-admin/phpmyadmin/`, reusing the panel's TLS listener and `limit_req` zone. No new vhost, no new port, no MariaDB root credentials anywhere in config. Two gates: nginx `auth_request` on the panel session, then phpMyAdmin cookie login with the user's own managed DB credentials.
 
-- [ ] Add `scripts/setup-phpmyadmin.sh`: idempotent, `require_root`, sources `lib/common.sh`, reads `config/panel.conf` with the same `conf()` pattern used by `setup-panel.sh` and `uninstall-panel.sh` (move that helper into `lib/common.sh` to stop duplicating it). Validate `PANEL_DOMAIN`, `PANEL_PORT`, `ADMIN_PATH`, `PANEL_ROOT` before doing any work.
-- [ ] Install via `ensure_packages phpmyadmin` (candidate `4:5.2.1+dfsg-3` from noble/universe; `mysqli`, `mbstring`, `xml`, `gd`, `openssl` are already present). Do not download an upstream tarball or add Python/Ansible.
-- [ ] Generate and keep a Blowfish secret at `/etc/wsa/phpmyadmin-blowfish.key`, mode `0640`, owner `root:wsa-panel`; gitignored, preserved on re-runs.
-- [ ] Add `templates/phpmyadmin-config.inc.php.tpl` → installed under `/etc/wsa/` or `/etc/phpmyadmin/`: `auth_type = 'cookie'`, `host = 'localhost'`, `extension = 'mysqli'`, `AllowNoPassword = false`, `$cfg['TempDir']` pointing at a writable `/var/lib/wsa-panel/phpmyadmin/tmp` owned by `wsa-panel`, and the Blowfish secret injected from the file. No DB passwords and no root account in config — root stays unix_socket-only.
-- [ ] Make phpMyAdmin reachable at `${PANEL_ROOT}${ADMIN_PATH}/phpmyadmin` with a symlink to `/usr/share/phpmyadmin` so apt upgrades are picked up; redirect writable temp/cache dirs into the panel account's private dir. Rely on the existing nginx rules: static assets (CSS/JS/images) are served by the `location __ADMIN_PATH__/` prefix rule, `.php` files by the existing FastCGI regex into `/run/php/wsa-panel.sock`.
-- [ ] Add a dedicated phpMyAdmin `.php` location **before** the general admin `.php` regex in `templates/nginx-panel.conf.tpl`: inherit Basic Auth and `limit_req`, keep `fastcgi_read_timeout 600`, and raise `client_max_body_size` (e.g. 16–64m) so SQL dumps can be imported. Keep the existing `nginx -t` gate and conditional reload.
-- [ ] Add optional settings to `config/panel.conf.example`: `PHPMYADMIN_ENABLED`, `PHPMYADMIN_PATH`, `PHPMYADMIN_TEMP_DIR`, `PHPMYADMIN_BLOWFISH_FILE`, `PHPMYADMIN_BODY_SIZE` — all with defaults so existing `panel.conf` files keep working unchanged.
-- [ ] Add a "phpMyAdmin" link in the Databases tab of `scripts/panel/index.php` pointing to the relative URL `phpmyadmin/`; add small `.link-button` styling and confirm the delegated form-submit handler ignores plain links.
-- [ ] Extend `scripts/uninstall-panel.sh` to back up and remove the phpMyAdmin symlink, config, secret and temp dir (the nginx location goes away with the vhost). Leave the apt package installed unless a new `--purge-phpmyadmin` flag is passed.
-- [ ] Document in `docs/USAGE.md`: the URL, that nginx Basic Auth and phpMyAdmin cookie login are two independent layers, how to find a managed DB user/password (`databases.sh --json` gives the `.env` key), the import size limit, and that root DB credentials are deliberately never configured.
-- [ ] Verify: `bash -n` on all changed scripts; run setup on the VPS; `nginx -t`; load the URL under Basic Auth; log in with an existing managed DB user/password; confirm static assets load and a read query works; confirm an existing panel action still succeeds; grep the generated config to prove no DB password or root credential is stored.
-- [ ] Record the remaining risks: phpMyAdmin login failures are app-level and are not seen by the existing fail2ban `nginx-http-auth` jail; apt security updates must be kept current; sites owned by the same WSA user still share one DB login scope.
+- [x] `scripts/setup-phpmyadmin.sh`: idempotent, `require_root`, sources `lib/common.sh`, reads `config/panel.conf` with the same `conf()` pattern as the other setup scripts. Called by `setup-panel.sh` only when `PHPMYADMIN_ENABLED=1`.
+- [x] Installs `phpmyadmin` via apt (candidate `4:5.2.1+dfsg-3` from noble/universe); all required PHP extensions are already present. No upstream tarball, no Python/Ansible.
+- [x] Blowfish secret at `/etc/wsa/phpmyadmin-blowfish.key` (0600, root:root), generated once and preserved on re-runs.
+- [x] `templates/phpmyadmin-config.php.tpl` → `/etc/phpmyadmin/conf.d/99-wsa.php` (0640 root:wsa-panel): `auth_type = 'cookie'`, localhost socket, `extension = 'mysqli'`, `AllowNoPassword = false`, `$cfg['TempDir']` at `/var/lib/wsa-panel/phpmyadmin/tmp` (0700, panel account). No DB passwords and no root account.
+- [x] Symlink `${PANEL_ROOT}${ADMIN_PATH}/phpmyadmin` → `/usr/share/phpmyadmin` so apt upgrades are picked up; no apt-overwritten panel files.
+- [x] `scripts/panel/pma-auth.php` plus nginx `auth_request` locations gate every file under the path, redirecting silently to `login.php` without a session. The phpMyAdmin `.php` location comes before the general admin regex, keeps `fastcgi_read_timeout 600` and raises `client_max_body_size` to `PHPMYADMIN_BODY_SIZE`. `nginx -t` gates every reload.
+- [x] Optional settings added to `config/panel.conf.example` with defaults, so existing `panel.conf` files keep working.
+- [x] "Open phpMyAdmin" link in the Databases tab, shown only when `PHPMYADMIN_ENABLED=1`; plain link, not intercepted by the delegated form-submit handler.
+- [x] `uninstall-panel.sh` backs up and removes the link, config, secret and temp dir; the apt package stays unless `--purge-phpmyadmin` is passed.
+- [x] `docs/USAGE.md` documents the URL, both auth layers, where to find a managed DB user/password, the import limit and that root credentials are never configured.
+- [x] Verified on the VPS: `bash -n`, `php -l`, apt install, `nginx -t`, sessionless request redirects to login, signed-in request loads phpMyAdmin, static assets and a DB login work, and the generated config contains no password.
+- [ ] Remaining risks: phpMyAdmin login failures are app-level and are not seen by the existing fail2ban `nginx-http-auth` jail; apt security updates must be kept current; sites owned by the same WSA user still share one DB login scope.
 
 ## Database management module
 

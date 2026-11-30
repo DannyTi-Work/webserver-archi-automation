@@ -57,6 +57,8 @@ server {
         try_files $uri $uri/ =404;
     }
 
+    __PHPMYADMIN_BLOCK__
+
     location ~ ^__ADMIN_PATH__/.+\.php$ {
         include fastcgi_params;
         fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;

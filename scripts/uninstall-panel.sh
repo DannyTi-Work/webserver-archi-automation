@@ -4,6 +4,7 @@
 #   --yes          skip the typed confirmation (for automation)
 #   --purge-config also delete config/panel.conf (gitignored local settings)
 #   --purge-log    also delete the persistent action log (kept by default)
+#   --purge-phpmyadmin  also apt-purge the phpmyadmin package (kept by default)
 #
 # Removes only panel artifacts. Site vhosts, docroots, databases, certificates
 # (including the apex cert the panel reused) and the LEMP stack are untouched.
@@ -18,13 +19,15 @@ require_root
 assume_yes=0
 purge_config=0
 purge_log=0
+purge_phpmyadmin=0
 while (( $# )); do
   case "$1" in
     --yes)          assume_yes=1; shift ;;
     --purge-config) purge_config=1; shift ;;
     --purge-log)    purge_log=1; shift ;;
+    --purge-phpmyadmin) purge_phpmyadmin=1; shift ;;
     -h|--help)
-      printf 'usage: bash scripts/uninstall-panel.sh [--yes] [--purge-config] [--purge-log]\n'
+      printf 'usage: bash scripts/uninstall-panel.sh [--yes] [--purge-config] [--purge-log] [--purge-phpmyadmin]\n'
       exit 0
       ;;
     *) fail "unknown option: $1" ;;
@@ -56,6 +59,9 @@ SESSION_SECRET_FILE="$(conf SESSION_SECRET_FILE || printf '/etc/wsa/panel-sessio
 SUDOERS_FILE="$(conf SUDOERS_FILE || printf '/etc/sudoers.d/wsa-panel')"
 ACTION_LOG="$(conf ACTION_LOG || printf '/var/log/wsa-panel/actions.log')"
 PANEL_OS_USER="$(conf PANEL_OS_USER || printf 'wsa-panel')"
+PMA_BLOWFISH_FILE="$(conf PHPMYADMIN_BLOWFISH_FILE || printf '/etc/wsa/phpmyadmin-blowfish.key')"
+PMA_CONF_FILE="$(conf PHPMYADMIN_CONF_DIR || printf '/etc/phpmyadmin/conf.d')/99-wsa.php"
+PMA_TEMP_DIR="$(conf PHPMYADMIN_TEMP_DIR || printf '/var/lib/wsa-panel/phpmyadmin/tmp')"
 PHP_VER="$(php -r 'echo PHP_MAJOR_VERSION . "." . PHP_MINOR_VERSION;' 2>/dev/null || true)"
 PANEL_POOL="/etc/php/${PHP_VER:-8.6}/fpm/pool.d/${PANEL_OS_USER}.conf"
 
@@ -80,6 +86,9 @@ declare -a targets=(
   "$PANEL_PHP_DIR"
   "$HTPASSWD_FILE"
   "$SESSION_SECRET_FILE"
+  "$PMA_BLOWFISH_FILE"
+  "$PMA_CONF_FILE"
+  "$PMA_TEMP_DIR"
 )
 
 found=0
@@ -206,6 +215,20 @@ if (( purge_log )) && [[ -n "$ACTION_LOG" && "$ACTION_LOG" == /* && "$ACTION_LOG
   fi
 else
   info "action log kept: $ACTION_LOG (use --purge-log to delete it)"
+fi
+
+# ---------------------------------------------------------------------------
+# 5c. Optional phpMyAdmin package purge (kept by default)
+# ---------------------------------------------------------------------------
+if (( purge_phpmyadmin )); then
+  if dpkg-query -W -f='${Status}' phpmyadmin 2>/dev/null | grep -q 'install ok installed'; then
+    run_root env DEBIAN_FRONTEND=noninteractive apt-get purge -y phpmyadmin >/dev/null
+    info "phpmyadmin package purged"
+  else
+    info "phpmyadmin package not installed — nothing to purge"
+  fi
+else
+  info "phpmyadmin package kept (use --purge-phpmyadmin to remove it)"
 fi
 
 # ---------------------------------------------------------------------------

@@ -78,7 +78,7 @@ $need_domain = static function (string $value): void {
 };
 
 /** Translate run_privileged()'s tuple into the panel's JSON shape and persist it. */
-$respond = static function (array $result) use ($action, $input): void {
+$respond = static function (array $result) use ($action, $input, $currentUser): void {
     [$exit, $stdout, $stderr] = $result;
     // Persist EVERY outcome — success and failure alike — for panel inspection.
     $args = json_encode([

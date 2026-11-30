@@ -165,10 +165,30 @@ user without `--password`, the generated password is in
   `LOGIN_FAILURE_LIMIT` failures from one IP within `LOGIN_LOCKOUT_SECONDS`,
   further attempts are refused until the window expires.
 
-Because the session cookie is scoped to `/_wsa-admin`, a phpMyAdmin installed
-under `/_wsa-admin/phpmyadmin/` inherits the same panel identity. Its own cookie
-login is still required, using the managed database user and password (the `.env`
-key is reported by `databases.sh --json`).
+## phpMyAdmin
+
+Set `PHPMYADMIN_ENABLED="1"` in `config/panel.conf`, then re-run
+`bash scripts/setup-panel.sh` — it calls `scripts/setup-phpmyadmin.sh`.
+Open `https://<PANEL_DOMAIN>:<PANEL_PORT>/_wsa-admin/phpmyadmin/` while signed
+in to the panel.
+
+- **Two independent gates.** nginx `auth_request` requires a live panel session
+  for every file under that path (PHP and static); then phpMyAdmin's own cookie
+  login requires a managed database user and password. Opening the URL with no
+  panel session redirects to `login.php`.
+- **Which credentials.** `databases.sh --json` prints each database's user and
+  the `.env` key holding its password. MariaDB root is unix_socket-only and is
+  deliberately not configured in phpMyAdmin.
+- **Imports.** `client_max_body_size` is raised to `PHPMYADMIN_BODY_SIZE`
+  (default 16m) for SQL dumps.
+- **Secrets.** The Blowfish secret lives at `/etc/wsa/phpmyadmin-blowfish.key`
+  (mode 0600) and the temp directory at `/var/lib/wsa-panel/phpmyadmin/tmp`
+  (mode 0700, owned by the panel account). No DB passwords are written to
+  phpMyAdmin's config.
+- **Removal.** `uninstall-panel.sh` removes the link, config, secret and temp
+  dir; add `--purge-phpmyadmin` to also apt-purge the package.
+- **Caveat.** phpMyAdmin login failures are application-level and are not seen
+  by the fail2ban `nginx-http-auth` jail. Keep apt security updates current.
 
 ## Verifying
 

@@ -93,6 +93,8 @@ FAIL2BAN_MAXRETRY="$(conf FAIL2BAN_MAXRETRY || printf '5')"
 FAIL2BAN_FINDTIME="$(conf FAIL2BAN_FINDTIME || printf '600')"
 FAIL2BAN_BANTIME="$(conf FAIL2BAN_BANTIME || printf '3600')"
 PHP_FPM_SOCKET="$(conf PHP_FPM_SOCKET || true)"
+PHPMYADMIN_ENABLED="$(conf PHPMYADMIN_ENABLED || printf '0')"
+PHPMYADMIN_BODY_SIZE="$(conf PHPMYADMIN_BODY_SIZE || printf '16m')"
 PANEL_OS_USER="$(conf PANEL_OS_USER || printf 'wsa-panel')"
 [[ "$PANEL_OS_USER" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || \
   fail "invalid PANEL_OS_USER: '${PANEL_OS_USER}'"
@@ -170,8 +172,30 @@ info "panel pool $pool_conf on $PHP_FPM_SOCKET (owner $PANEL_OS_USER, group $NGI
 # ---------------------------------------------------------------------------
 tpl="${REPO_ROOT}/templates/nginx-panel.conf.tpl"
 [[ -f "$tpl" ]] || fail "template missing: $tpl"
+
+# The phpMyAdmin location block is inserted only when enabled, so a disabled
+# install has no dangling auth_request or symlink to a missing package.
+pma_block="$(mktemp)"
+if [[ "$PHPMYADMIN_ENABLED" == "1" ]]; then
+  pma_tpl="${REPO_ROOT}/templates/nginx-phpmyadmin.conf.tpl"
+  [[ -f "$pma_tpl" ]] || fail "template missing: $pma_tpl"
+  sed -e "s|__ADMIN_PATH__|${ADMIN_PATH}|g" \
+      -e "s|__PHP_FPM_SOCKET__|${PHP_FPM_SOCKET}|g" \
+      -e "s|__PMA_BODY_SIZE__|${PHPMYADMIN_BODY_SIZE}|g" \
+      "$pma_tpl" > "$pma_block"
+else
+  : > "$pma_block"
+fi
+
 rendered="$(mktemp)"
-sed -e "s|__PANEL_DOMAIN__|${PANEL_DOMAIN}|g" \
+awk -v blockfile="$pma_block" '
+  /__PHPMYADMIN_BLOCK__/ {
+    while ((getline line < blockfile) > 0) print line
+    close(blockfile)
+    next
+  }
+  { print }
+' "$tpl" | sed -e "s|__PANEL_DOMAIN__|${PANEL_DOMAIN}|g" \
     -e "s|__PANEL_PORT__|${PANEL_PORT}|g" \
     -e "s|__ADMIN_PATH__|${ADMIN_PATH}|g" \
     -e "s|__PANEL_ROOT__|${PANEL_ROOT}|g" \
@@ -182,9 +206,9 @@ sed -e "s|__PANEL_DOMAIN__|${PANEL_DOMAIN}|g" \
     -e "s|__RATE_LIMIT_RATE__|${RATE_LIMIT_RATE}|g" \
     -e "s|__PANEL_ACCESS_LOG__|${PANEL_ACCESS_LOG}|g" \
     -e "s|__PANEL_ERROR_LOG__|${PANEL_ERROR_LOG}|g" \
-    "$tpl" > "$rendered"
+    > "$rendered"
 install_if_changed "$rendered" /etc/nginx/conf.d/panel.conf 0644
-rm -f "$rendered"
+rm -f "$rendered" "$pma_block"
 config_test "nginx" nginx -t
 reload_service nginx
 
@@ -193,7 +217,7 @@ reload_service nginx
 # ---------------------------------------------------------------------------
 PANEL_PHP_DIR="${PANEL_ROOT%/}${ADMIN_PATH%/}"
 run_root install -d -m 0755 "$PANEL_PHP_DIR"
-for f in bootstrap.php index.php actions.php login.php logout.php; do
+for f in bootstrap.php index.php actions.php login.php logout.php pma-auth.php; do
   [[ -f "${SCRIPT_DIR}/panel/${f}" ]] || fail "panel file missing: scripts/panel/${f}"
   install_if_changed "${SCRIPT_DIR}/panel/${f}" "${PANEL_PHP_DIR}/${f}" 0640
   run_root chown "root:${PANEL_OS_USER}" "${PANEL_PHP_DIR}/${f}"
@@ -202,9 +226,9 @@ done
 # Tell the copied PHP files where the real checkout lives (config, scripts).
 local_cfg="$(mktemp)"
 ACTION_LOG="$(conf ACTION_LOG || printf '/var/log/wsa-panel/actions.log')"
-printf '<?php\ndefine("WSA_REPO_ROOT", "%s");\ndefine("WSA_PANEL_DOMAIN", "%s");\ndefine("WSA_PANEL_PORT", "%s");\ndefine("WSA_ADMIN_PATH", "%s");\ndefine("WSA_ACTION_LOG", "%s");\ndefine("WSA_USERS_DIR", "%s");\ndefine("WSA_SITE_META_DIR", "%s");\ndefine("WSA_DB_META_DIR", "%s");\n' \
+printf '<?php\ndefine("WSA_REPO_ROOT", "%s");\ndefine("WSA_PANEL_DOMAIN", "%s");\ndefine("WSA_PANEL_PORT", "%s");\ndefine("WSA_ADMIN_PATH", "%s");\ndefine("WSA_ACTION_LOG", "%s");\ndefine("WSA_USERS_DIR", "%s");\ndefine("WSA_SITE_META_DIR", "%s");\ndefine("WSA_DB_META_DIR", "%s");\ndefine("WSA_PMA_ENABLED", "%s");\n' \
   "$REPO_ROOT" "$PANEL_DOMAIN" "$PANEL_PORT" "$ADMIN_PATH" "$ACTION_LOG" \
-  "$USERS_DIR" "$SITE_META_DIR" "$DB_META_DIR" > "$local_cfg"
+  "$USERS_DIR" "$SITE_META_DIR" "$DB_META_DIR" "$PHPMYADMIN_ENABLED" > "$local_cfg"
 run_root install -o root -g "$PANEL_OS_USER" -m 0640 "$local_cfg" "${PANEL_PHP_DIR}/config.local.php"
 rm -f "$local_cfg"
 
@@ -368,6 +392,13 @@ install_if_changed "$hook" "${hook_dir}/wsa-panel-reload" 0755
 rm -f "$hook"
 
 # ---------------------------------------------------------------------------
+# 9b. phpMyAdmin (only when PHPMYADMIN_ENABLED=1)
+# ---------------------------------------------------------------------------
+if [[ "$PHPMYADMIN_ENABLED" == "1" ]]; then
+  bash "${SCRIPT_DIR}/setup-phpmyadmin.sh"
+fi
+
+# ---------------------------------------------------------------------------
 # 10. Config gate and conditional reload
 # ---------------------------------------------------------------------------
 config_test "nginx (panel)" nginx -t
@@ -376,5 +407,8 @@ reload_service nginx
 log ""
 log "== panel setup complete =="
 info "URL: https://${PANEL_DOMAIN}:${PANEL_PORT}${ADMIN_PATH}/"
-info "Basic Auth user: ${BASIC_AUTH_USER}"
+info "Login: managed user accounts from scripts/users.sh (no shared Basic Auth)"
+if [[ "$PHPMYADMIN_ENABLED" == "1" ]]; then
+  info "phpMyAdmin: https://${PANEL_DOMAIN}:${PANEL_PORT}${ADMIN_PATH}/phpmyadmin/"
+fi
 info "Remember: open TCP ${PANEL_PORT} in the provider's cloud security group"

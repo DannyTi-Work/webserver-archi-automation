@@ -57,9 +57,15 @@ LOGIN_LOCKOUT_SECONDS="300"
 # PHP-FPM can read it). Never reuse the SSH password here.
 SESSION_SECRET_FILE="/etc/wsa/panel-session.key"
 
-# Set to 1 after phpMyAdmin is installed under ADMIN_PATH/phpmyadmin/ so a
-# "Open phpMyAdmin" link appears in the Databases tab for the signed-in user.
+# Set to 1 to install phpMyAdmin under ADMIN_PATH/phpmyadmin/ with auth_request
+# gating by the panel session. A link appears in the Databases tab.
 PHPMYADMIN_ENABLED="0"
+PHPMYADMIN_BODY_SIZE="16m"                       # max SQL import size
+PHPMYADMIN_BLOWFISH_FILE="/etc/wsa/phpmyadmin-blowfish.key"
+PHPMYADMIN_TEMP_DIR="/var/lib/wsa-panel/phpmyadmin/tmp"
+PHPMYADMIN_CONF_DIR="/etc/phpmyadmin/conf.d"
+PHPMYADMIN_SOURCE="/usr/share/phpmyadmin"
+DB_SOCKET="/run/mysqld/mysqld.sock"
 
 # ---------------------------------------------------------------------------
 # Brute-force protection for the public :8083 listener

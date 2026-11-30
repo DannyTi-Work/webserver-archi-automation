@@ -40,7 +40,7 @@ function panel_config(): array
         'LOGIN_LOCKOUT_SECONDS' => '300',
         // Set to 1 once phpMyAdmin is installed under the panel path. The
         // session cookie's path covers it, so panel identity carries over.
-        'PHPMYADMIN_ENABLED' => '0',
+        'PHPMYADMIN_ENABLED' => defined('WSA_PMA_ENABLED') ? WSA_PMA_ENABLED : '0',
     ];
 
     $file = PANEL_REPO_ROOT . '/config/panel.conf';
