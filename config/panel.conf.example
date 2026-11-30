@@ -65,6 +65,7 @@ PHPMYADMIN_BLOWFISH_FILE="/etc/wsa/phpmyadmin-blowfish.key"
 PHPMYADMIN_TEMP_DIR="/var/lib/wsa-panel/phpmyadmin/tmp"
 PHPMYADMIN_CONF_DIR="/etc/phpmyadmin/conf.d"
 PHPMYADMIN_SOURCE="/usr/share/phpmyadmin"
+PHPMYADMIN_DBC_CONF="/etc/dbconfig-common/phpmyadmin.conf"
 DB_SOCKET="/run/mysqld/mysqld.sock"
 
 # ---------------------------------------------------------------------------

@@ -183,8 +183,12 @@ in to the panel.
   (default 16m) for SQL dumps.
 - **Secrets.** The Blowfish secret lives at `/etc/wsa/phpmyadmin-blowfish.key`
   (mode 0600) and the temp directory at `/var/lib/wsa-panel/phpmyadmin/tmp`
-  (mode 0700, owned by the panel account). No DB passwords are written to
-  phpMyAdmin's config.
+  (mode 0700, owned by the panel account). No **user** DB passwords are written
+  to phpMyAdmin's config. The one service password it does contain is the
+  package-created `phpmyadmin@localhost` control account, read from
+  `/etc/dbconfig-common/phpmyadmin.conf`; it overrides stale Hestia-era
+  `conf.d/01-localhost.php` settings that pointed at a non-existent `pma` user
+  and caused "controluser failed" errors.
 - **Removal.** `uninstall-panel.sh` removes the link, config, secret and temp
   dir; add `--purge-phpmyadmin` to also apt-purge the package.
 - **Caveat.** phpMyAdmin login failures are application-level and are not seen

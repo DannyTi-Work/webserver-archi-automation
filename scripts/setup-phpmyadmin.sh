@@ -53,6 +53,7 @@ PMA_TEMP_DIR="$(conf PHPMYADMIN_TEMP_DIR || printf '/var/lib/wsa-panel/phpmyadmi
 PMA_CONF_DIR="$(conf PHPMYADMIN_CONF_DIR || printf '/etc/phpmyadmin/conf.d')"
 PMA_SOURCE="$(conf PHPMYADMIN_SOURCE || printf '/usr/share/phpmyadmin')"
 PHPMYADMIN_BODY_SIZE="$(conf PHPMYADMIN_BODY_SIZE || printf '16m')"
+DBC_CONF="$(conf PHPMYADMIN_DBC_CONF || printf '/etc/dbconfig-common/phpmyadmin.conf')"
 
 [[ -n "$PANEL_ROOT" && "$PANEL_ROOT" == /* && "$PANEL_ROOT" != "/" ]] || fail "unsafe PANEL_ROOT: '$PANEL_ROOT'"
 [[ -n "$ADMIN_PATH" && "$ADMIN_PATH" == /* && "$ADMIN_PATH" != "/" ]] || fail "unsafe ADMIN_PATH: '$ADMIN_PATH'"
@@ -111,10 +112,37 @@ tpl="${REPO_ROOT}/templates/phpmyadmin-config.php.tpl"
 secret="$(run_root cat "$BLOWFISH_FILE" | tr -d '\r\n')"
 [[ -n "$secret" ]] || fail "Blowfish secret is empty"
 [[ "$secret" != *"'"* ]] || fail "Blowfish secret contains a quote — refusing to render"
+
+# Use the account dbconfig-common created (phpmyadmin@localhost) for phpMyAdmin's
+# own configuration-storage tables. A stale Hestia conf.d file may still point
+# at a non-existent 'pma' user; our drop-in is loaded last and overrides it.
+dbc_value() {
+  local raw
+  raw="$(run_root grep -m1 "^${1}=" "$DBC_CONF" 2>/dev/null | cut -d= -f2- || true)"
+  raw="${raw#\'}"; raw="${raw%\'}"
+  raw="${raw#\"}"; raw="${raw%\"}"
+  printf '%s' "$raw"
+}
+control_user="$(dbc_value dbc_dbuser)"
+control_pass="$(dbc_value dbc_dbpass)"
+control_db="$(dbc_value dbc_dbname)"
+if [[ -n "$control_user" && -n "$control_pass" && -n "$control_db" ]]; then
+  [[ "$control_user" =~ ^[A-Za-z0-9_]{1,32}$ ]] || fail "unsafe dbconfig-common db user"
+  [[ "$control_db" =~ ^[A-Za-z0-9_]{1,60}$ ]] || fail "unsafe dbconfig-common db name"
+  [[ "$control_pass" != *"'"* && "$control_pass" != *'\'* && "$control_pass" != *'|'* ]] || \
+    fail "unsafe dbconfig-common password characters — refusing to render"
+  info "configuration storage: ${control_user}@localhost / ${control_db}"
+else
+  info "dbconfig-common control account unavailable — leaving storage unconfigured"
+fi
+
 rendered="$(mktemp)"
 sed -e "s|__BLOWFISH_SECRET__|${secret}|g" \
     -e "s|__DB_SOCKET__|${DB_SOCKET}|g" \
     -e "s|__TEMP_DIR__|${PMA_TEMP_DIR}|g" \
+    -e "s|__CONTROLUSER__|${control_user}|g" \
+    -e "s|__CONTROLPASS__|${control_pass}|g" \
+    -e "s|__CONTROLDB__|${control_db}|g" \
     "$tpl" > "$rendered"
 run_root install -d -m 0755 "$PMA_CONF_DIR"
 changed=0
