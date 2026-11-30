@@ -89,14 +89,20 @@ fi
 # 2. Blowfish secret (kept across re-runs, never in the repo)
 # ---------------------------------------------------------------------------
 run_root install -d -m 0750 "$(dirname -- "$BLOWFISH_FILE")"
-if ! run_root test -s "$BLOWFISH_FILE"; then
+secret_len=0
+if run_root test -s "$BLOWFISH_FILE"; then
+  secret_len="$(run_root cat "$BLOWFISH_FILE" | tr -d '\r\n' | wc -c | tr -d ' ')"
+fi
+if [[ "$secret_len" != "32" ]]; then
+  # phpMyAdmin expects exactly 32 bytes; longer keys produce a warning and
+  # earlier versions of this script generated 38–48 characters.
   secret_tmp="$(mktemp)"
-  printf '%s\n' "$(gen_password 48)" > "$secret_tmp"
+  printf '%s\n' "$(gen_password 32)" > "$secret_tmp"
   run_root install -o root -g root -m 0600 "$secret_tmp" "$BLOWFISH_FILE"
   rm -f "$secret_tmp"
-  info "generated phpMyAdmin Blowfish secret: $BLOWFISH_FILE"
+  info "generated 32-byte phpMyAdmin Blowfish secret: $BLOWFISH_FILE"
 else
-  info "Blowfish secret already present: $BLOWFISH_FILE"
+  info "Blowfish secret already 32 bytes: $BLOWFISH_FILE"
 fi
 
 # ---------------------------------------------------------------------------

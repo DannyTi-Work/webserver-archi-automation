@@ -181,9 +181,12 @@ in to the panel.
   deliberately not configured in phpMyAdmin.
 - **Imports.** `client_max_body_size` is raised to `PHPMYADMIN_BODY_SIZE`
   (default 16m) for SQL dumps.
+- **Rate limit.** phpMyAdmin has its own `wsa_pma` zone (60r/m, burst 60) so its
+  many AJAX requests do not hit the panel's stricter 10r/m limit and return 503.
 - **Secrets.** The Blowfish secret lives at `/etc/wsa/phpmyadmin-blowfish.key`
-  (mode 0600) and the temp directory at `/var/lib/wsa-panel/phpmyadmin/tmp`
-  (mode 0700, owned by the panel account). No **user** DB passwords are written
+  (mode 0600, exactly 32 bytes) and the temp directory at
+  `/var/lib/wsa-panel/phpmyadmin/tmp` (mode 0700, owned by the panel account).
+  `LoginCookieValidity` is 1440 to match PHP's `session.gc_maxlifetime`. No **user** DB passwords are written
   to phpMyAdmin's config. The one service password it does contain is the
   package-created `phpmyadmin@localhost` control account, read from
   `/etc/dbconfig-common/phpmyadmin.conf`; it overrides stale Hestia-era

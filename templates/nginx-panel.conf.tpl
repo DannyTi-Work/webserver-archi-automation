@@ -15,6 +15,9 @@
 #   __PANEL_ERROR_LOG__    panel error log (also read by the fail2ban jail)
 
 limit_req_zone $binary_remote_addr zone=wsa_panel:10m rate=__RATE_LIMIT_RATE__;
+# phpMyAdmin fires many short AJAX requests per page load, so it needs its own
+# looser zone; the panel's 10r/m caused 503 rejections there.
+limit_req_zone $binary_remote_addr zone=wsa_pma:10m rate=60r/m;
 
 server {
     listen __PANEL_PORT__ ssl;

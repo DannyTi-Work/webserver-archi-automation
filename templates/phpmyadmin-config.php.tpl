@@ -47,5 +47,7 @@ $cfg['Servers'][$i]['export_templates'] = 'pma__export_templates';
 $cfg['TempDir'] = '__TEMP_DIR__';
 $cfg['UploadDir'] = '';
 $cfg['SaveDir'] = '';
-$cfg['LoginCookieValidity'] = 3600;
+// Must not exceed PHP's session.gc_maxlifetime (1440 on this stack), or
+// phpMyAdmin warns that login cookies expire earlier than configured.
+$cfg['LoginCookieValidity'] = 1440;
 $cfg['LimitChars'] = 200;

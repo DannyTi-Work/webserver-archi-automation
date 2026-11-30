@@ -28,7 +28,7 @@
         fastcgi_read_timeout 600;
         fastcgi_send_timeout 600;
         client_max_body_size __PMA_BODY_SIZE__;
-        limit_req zone=wsa_panel burst=10 nodelay;
+        limit_req zone=wsa_pma burst=60 nodelay;
     }
 
     location __ADMIN_PATH__/phpmyadmin/ {
