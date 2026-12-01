@@ -204,6 +204,10 @@ pf_panel_conflicts() {
   if compgen -G '/var/www/*' >/dev/null; then
     leftovers="${leftovers} /var/www/*"
   fi
+  # Tenant docroots now live under /home/<user>/<domain>/public_html.
+  if compgen -G '/home/*/*/public_html' >/dev/null; then
+    leftovers="${leftovers} /home/*/*/public_html"
+  fi
   if [[ -n "$leftovers" ]]; then
     pf_warn "possible leftovers from a previous run:${leftovers} — duplicate-domain risk"
   else
@@ -307,8 +311,8 @@ pf_duplicate_domain() {
   [[ -e "${sites_dir}/${domain}.conf" || -L "${sites_dir}/${domain}.conf" ]] && found="${found} nginx site"
   [[ -e "${confd_dir}/${domain}.conf" ]] && found="${found} nginx conf"
   [[ -e "${web_root}/${domain}" ]] && found="${found} docroot"
-  # Hestia-style user layout: /var/www/<user>/<domain>
-  for candidate in "${web_root}"/*/"${domain}"; do
+  # Hestia-style user layouts: /var/www/<user>/<domain> and /home/<user>/<domain>
+  for candidate in "${web_root}"/*/"${domain}" /home/*/"${domain}"; do
     [[ -e "$candidate" ]] && found="${found} docroot" && break
   done
   if [[ -n "$found" ]]; then

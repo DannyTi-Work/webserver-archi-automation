@@ -109,6 +109,17 @@ site_fpm_socket() {
   ls /run/php/php*-fpm.sock 2>/dev/null | head -1 || true
 }
 
+# The docroot is recorded in the site's metadata — never hardcode /var/www.
+# Untagged legacy sites still fall back to the old layout.
+site_docroot() {
+  local meta="/var/lib/wsa/sites/${domain}.meta" docroot
+  if [[ -f "$meta" ]]; then
+    docroot="$(grep -m1 '^DOCROOT=' "$meta" 2>/dev/null | cut -d= -f2-)"
+    [[ -n "$docroot" ]] && { printf '%s' "$docroot"; return 0; }
+  fi
+  printf '/var/www/%s/public_html' "$domain"
+}
+
 stale_reason=""
 # Detect a vhost left with SSL directives after the cert was deleted.
 if [[ -f "$vhost_conf" ]] && grep -q 'ssl_certificate' "$vhost_conf" && \
@@ -184,6 +195,7 @@ if [[ -n "$stale_reason" ]]; then
   tpl="${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl"
   [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost.conf.tpl"
   fpm_socket="$(site_fpm_socket)"
+  docroot="$(site_docroot)"
   if [[ -n "$fpm_socket" && -f "$tpl" ]]; then
     # Match add-domain.sh: include www.<domain> only when it resolves here,
     # otherwise the placeholder would be written literally into server_name
@@ -194,7 +206,7 @@ if [[ -n "$stale_reason" ]]; then
     clean_tmp="$(mktemp)"
     sed -e "s|__DOMAIN__|${domain}|g" \
         -e "s|__SERVER_NAMES__|${server_names}|g" \
-        -e "s|__DOCROOT__|/var/www/${domain}/public_html|g" \
+        -e "s|__DOCROOT__|${docroot}|g" \
         -e "s|__PHP_SOCKET__|${fpm_socket}|g" \
         "$tpl" > "$clean_tmp"
     if [[ -d /etc/nginx/sites-available ]]; then
@@ -239,12 +251,13 @@ deploy_existing_cert() {
   [[ -f "$tpl" ]] || fail "TLS vhost template missing: templates/nginx-vhost-tls.conf.tpl"
   fpm="$(site_fpm_socket)"
   [[ -n "$fpm" ]] || fail "no PHP-FPM socket found — was setup.sh run?"
+  docroot="$(site_docroot)"
   server_names="$domain"
   [[ " ${domain_args[*]} " == *" -d www.${domain} "* ]] && server_names="${domain} www.${domain}"
   tmp="$(mktemp)"
   sed -e "s|__DOMAIN__|${domain}|g" \
       -e "s|__SERVER_NAMES__|${server_names}|g" \
-      -e "s|__DOCROOT__|/var/www/${domain}/public_html|g" \
+      -e "s|__DOCROOT__|${docroot}|g" \
       -e "s|__PHP_SOCKET__|${fpm}|g" \
       "$tpl" > "$tmp"
   run_root install -m 0644 "$tmp" "$vhost_conf"

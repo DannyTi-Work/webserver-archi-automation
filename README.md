@@ -219,9 +219,12 @@ bash scripts/users.sh delete alice --yes     # refuses while it owns resources
 ```
 
 `add-domain.sh --owner alice` and `databases.sh create shop --owner alice`
-provision `/var/www/alice/<domain>` and `alice_shop` under that user. Existing
-sites stay on the legacy layout and are shown as owner `admin`. The panel has a
-**Users** tab plus owner columns and selectors.
+provision `/home/alice/<domain>/public_html` and `alice_shop` under that user.
+The home directory is `0750 alice:<nginx-worker-group>` so the tenant worker owns
+its files and nginx can traverse for static assets; other local users cannot.
+Existing untagged sites stay on the legacy `/var/www/<domain>` layout and are
+shown as owner `admin`. The panel has a **Users** tab plus owner columns and
+selectors.
 
 ### Verify and inspect
 
@@ -296,7 +299,7 @@ bash scripts/uninstall-panel.sh  # remove panel only — sites, certs and stack 
 
 The panel is served on port **8083** with basic auth. Its dashboard uses `status.sh --json` to list domains (app type, DB/user, cert expiry, logs), and its actions call the same guarded scripts through a sudoers drop-in limited to those script paths. CSRF tokens protect POST actions; see `config/panel.conf.example` for the admin path and credentials. The panel has two tabs: **Domains** (stack state, domain list, per-domain Smoke/Renew buttons, add/TLS/remove) and **Databases** (managed DB inventory, create/delete/attach). The Add domain form has a Database dropdown so an empty DB can be connected to WordPress at deploy time. After each action the visible cards and the recent-actions table refresh in place, while the action's output stays on screen; every outcome is appended to `/var/log/wsa-panel/actions.log`, so earlier entries are never cleared.
 
-For local-attack isolation the panel PHP-FPM pool runs as a dedicated system account (`PANEL_OS_USER`, default `wsa-panel`) on `/run/php/wsa-panel.sock`; the socket is owned by that account and grouped to the nginx worker group, so only nginx can connect. The scoped sudo grant is given to this account only — **`www-data` has no sudo rights and cannot connect to tenant sockets**. Per-user sites use their own FPM sockets owned by the nginx worker group, with docroots `0750 <user>:<nginx-group>`; `www-data` and other local accounts cannot read them. On the Ubuntu-packaged nginx (worker user `www-data`) this socket separation is not possible because nginx and untrusted code share the same UID — the nginx.org layout is required for the stronger isolation.
+For local-attack isolation the panel PHP-FPM pool runs as a dedicated system account (`PANEL_OS_USER`, default `wsa-panel`) on `/run/php/wsa-panel.sock`; the socket is owned by that account and grouped to the nginx worker group, so only nginx can connect. The scoped sudo grant is given to this account only — **`www-data` has no sudo rights and cannot connect to tenant sockets**. Per-user sites use their own FPM sockets owned by the nginx worker group, with docroots under `/home/<user>/<domain>/public_html` at `0750 <user>:<nginx-group>`; the home directory itself is the boundary, so `www-data` and other local accounts cannot read them. On the Ubuntu-packaged nginx (worker user `www-data`) this socket separation is not possible because nginx and untrusted code share the same UID — the nginx.org layout is required for the stronger isolation.
 
 ### Path to LAMP
 

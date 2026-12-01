@@ -243,6 +243,11 @@ for v in "${vhosts[@]}"; do
   [[ -z "$domain" ]] && domain="$(basename "$v" .conf)"
   slug="$(domain_slug "$domain")"
   docroot="/var/www/${domain}/public_html"
+  site_meta="/var/lib/wsa/sites/${domain}.meta"
+  if [[ -f "$site_meta" ]]; then
+    meta_docroot="$(grep -m1 '^DOCROOT=' "$site_meta" | cut -d= -f2-)"
+    [[ -n "$meta_docroot" ]] && docroot="$meta_docroot"
+  fi
   app="static"; wp_ver=""
   [[ -f "${docroot}/wp-config.php" ]] && app="wordpress"
   [[ "$app" == "wordpress" ]] && wp_ver="$(wp_version_for "$docroot")"

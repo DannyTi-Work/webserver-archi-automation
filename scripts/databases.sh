@@ -211,6 +211,11 @@ case "$cmd" in
     [[ -f "$(meta_path "$db")" ]] || fail "database $db is not managed by WSA"
     db_exists "$db" || fail "database $db does not exist"
     docroot="/var/www/${domain}/public_html"
+    site_meta="/var/lib/wsa/sites/${domain}.meta"
+    if [[ -f "$site_meta" ]]; then
+      meta_docroot="$(grep -m1 '^DOCROOT=' "$site_meta" | cut -d= -f2-)"
+      [[ -n "$meta_docroot" ]] && docroot="$meta_docroot"
+    fi
     wp_config="${docroot}/wp-config.php"
     [[ -f "$wp_config" ]] || fail "no WordPress config at $wp_config — add the site first (App=wordpress)"
     user="$(meta_get "$db" DB_USER)"

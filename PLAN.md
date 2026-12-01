@@ -132,7 +132,7 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 
 - [x] `scripts/users.sh` — create/list/suspend/unsuspend/delete/passwd; real Linux user + home, dedicated PHP-FPM pool tested with `php-fpm -t`, bcrypt hash in gitignored `/var/lib/wsa/users/`, metadata records role/state/socket/DB prefix
 - [x] Suspend disables the FPM pool (fail-closed) and locks the user's DB accounts; unsuspend restores both
-- [x] `add-domain.sh --owner USER` uses `/var/www/<user>/<domain>`, the user's FPM socket and prefixed DB names; `databases.sh create --owner USER` prefixes DB names
+- [x] `add-domain.sh --owner USER` uses `/home/<user>/<domain>/public_html`, the user's FPM socket and prefixed DB names; the home is `0750 <user>:<nginx-group>` so it is itself the isolation boundary; `databases.sh create --owner USER` prefixes DB names
 - [x] Per-domain ownership metadata (`/var/lib/wsa/sites/<domain>.meta`); status/smoke/remove read DOCROOT from it; existing untagged sites stay legacy and report owner `admin`
 - [x] Panel Users tab: inventory, create/suspend/unsuspend/delete, owner columns and selectors in Domains/Databases tabs
 
@@ -155,7 +155,7 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 - [x] `setup-panel.sh` now gates the panel vhost with `nginx -t` + conditional reload
 - [x] `uninstall-panel.sh` removes the panel pool, reloads FPM/nginx and keeps the (now unprivileged) service account
 - [ ] Move the panel FPM pool into its own systemd service so the `ProtectSystem=no` drop-in no longer applies to tenant pools (follow-up)
-- [ ] Add per-pool `open_basedir` and a private temp/session dir so socket regressions cannot be exploited via `/tmp` (follow-up)
+- [ ] Add per-pool `open_basedir` and a private temp/session dir so socket regressions cannot be exploited via `/tmp` (follow-up). Paths must include `/home/<user>` (not `/var/www/<user>`), `/usr/share/phpmyadmin` and the panel temp dir.
 - [ ] Re-run the core domain / database / user test cycle through the GUI after each change; confirm create, delete, suspend and unsuspend through the real panel, not only CLI harnesses
 
 ## phpMyAdmin under the panel path (implemented)
@@ -185,7 +185,7 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 ## Phase 3 — `scripts/add-domain.sh <domain>` (core feature)
 
 - [x] Call `preflight_check add-domain` at the top (DNS must resolve; duplicate domain = hard fail)
-- [x] Docroot `/var/www/<domain>/public_html` with correct ownership/mode
+- [x] Docroot with correct ownership/mode — legacy untagged sites keep `/var/www/<domain>/public_html`; owned sites use `/home/<user>/<domain>/public_html`
 - [x] Marker file in docroot (e.g. `<h1><domain></h1>` or `marker.txt`) so smoke tests can prove which site answered
 - [x] Per-domain access/error logs
 - [x] nginx vhost from `templates/nginx-vhost.conf.tpl`: `server_name`, `root`, logs, PHP-FPM fastcgi pass

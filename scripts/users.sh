@@ -224,6 +224,11 @@ case "$cmd" in
     account_op "create user $user" useradd --home-dir "$home_dir" --create-home --shell /usr/sbin/nologin "$user" || \
       fail "could not create Linux user $user — account database may be locked"
 
+    # The home itself is the isolation boundary: tenant worker owns it (rwx),
+    # nginx worker group can traverse and read static files (r-x), others none.
+    run_root chown "${user}:${NGINX_GROUP}" "$home_dir"
+    run_root chmod 0750 "$home_dir"
+
     if [[ -z "$pass" ]]; then
       pass="$(gen_password)"
       printf '%s\n' "$pass" > "${USERS_DIR}/${user}.password"
@@ -274,6 +279,11 @@ case "$cmd" in
       info "PHP-FPM pool already present and current for $user"
     fi
     id -u "$user" >/dev/null 2>&1 || fail "Linux user $user is missing — recreate the user"
+    # Repair home ownership/permissions too, not just the pool.
+    if [[ -n "${home_dir:-}" && -d "$home_dir" ]]; then
+      run_root chown "${user}:${NGINX_GROUP}" "$home_dir"
+      run_root chmod 0750 "$home_dir"
+    fi
     for _wait in 1 2 3 4 5; do
       [[ -S "$socket" ]] && break
       sleep 1

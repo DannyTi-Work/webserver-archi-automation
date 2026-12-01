@@ -39,6 +39,8 @@ printf '== smoke test: %d domain(s) ==\n' "${#domains[@]}"
 for domain in "${domains[@]}"; do
   printf -- '-- %s --\n' "$domain"
   body="$(mktemp)"
+  # Untagged legacy sites still use /var/www/<domain>/public_html; managed
+  # tenant/legacy sites carry their real path in DOCROOT.
   docroot="/var/www/${domain}/public_html"
   site_meta="/var/lib/wsa/sites/${domain}.meta"
   if [[ -f "$site_meta" ]]; then

@@ -6,7 +6,7 @@ Every command runs **on the VPS** as root, from the repo directory.
 
 ```text
 <repo_dir>/                 repo checkout (scripts you run) — any directory you clone/copy it to
-/var/www/<domain>/          per-domain docroot
+/home/<user>/<domain>/public_html   owned site docroot (legacy: /var/www/<domain>)
 /etc/nginx/conf.d/          per-domain vhost
 /var/log/nginx/<domain>.*   per-domain logs
 /var/lib/wsa/wordpress/     shared WordPress template (read-only)
@@ -119,11 +119,14 @@ bash scripts/users.sh ensure alice                   # repair a missing FPM pool
 bash scripts/users.sh delete alice --yes --force
 ```
 
-A user's domains live at `/var/www/<user>/<domain>/public_html`, run under that
-user's PHP-FPM socket, and their DBs are prefixed with `<user>_`. Suspension
-renames the pool config out of nginx/PHP-FPM's view and locks the user's DB
-accounts. Existing untagged resources are treated as owner `admin` with the
-legacy flat layout — no migration is performed.
+A user's domains live at `/home/<user>/<domain>/public_html`, run under that
+user's PHP-FPM socket, and their DBs are prefixed with `<user>_`. The home
+directory is `0750 <user>:<nginx-worker-group>`: the tenant worker owns it and
+nginx can traverse it for static files, while other local users cannot enter
+it. Suspension renames the pool config out of nginx/PHP-FPM's view and locks
+the user's DB accounts. Existing untagged resources are treated as owner
+`admin` with the legacy flat `/var/www/<domain>` layout — no migration is
+performed.
 
 ## Database management
 

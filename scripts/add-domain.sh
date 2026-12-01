@@ -109,7 +109,9 @@ if [[ -n "$owner" ]]; then
   [[ "$(grep -m1 '^STATE=' "$owner_meta" | cut -d= -f2-)" == "active" ]] || fail "user $owner is suspended"
   owner_socket="$(grep -m1 '^FPM_SOCKET=' "$owner_meta" | cut -d= -f2-)"
   db_prefix="$(grep -m1 '^DB_PREFIX=' "$owner_meta" | cut -d= -f2-)"
-  owner_base="/var/www/${owner}"
+  # Tenant sites live under the user's own home so the home directory itself
+  # is the isolation boundary. Legacy untagged sites keep /var/www/<domain>.
+  owner_base="/home/${owner}"
   [[ -n "$owner_socket" && -n "$db_prefix" ]] || fail "incomplete metadata for user $owner"
   if [[ ! -S "$owner_socket" ]]; then
     # Pool may have been lost to an interrupted operation — repair it from
