@@ -121,33 +121,12 @@ bash scripts/users.sh delete alice --yes --force
 
 A user's domains live at `/home/<user>/<domain>/public_html`, run under that
 user's PHP-FPM socket, and their DBs are prefixed with `<user>_`. The home
-directory is `0750 <user>:<user>`: nginx never opens tenant files — every request
-is handed to the site's `router.php` through a fixed `SCRIPT_FILENAME`, so the
-PHP-FPM worker (running as the user) handles PHP *and* static assets. Other
-local users cannot enter the directory. Suspension renames the pool config out of nginx/PHP-FPM's view and locks
+directory is `0750 <user>:<nginx-worker-group>`: the tenant worker owns it and
+nginx can traverse it for static files, while other local users cannot enter
+it. Suspension renames the pool config out of nginx/PHP-FPM's view and locks
 the user's DB accounts. Existing untagged resources are treated as owner
 `admin` with the legacy flat `/var/www/<domain>` layout — no migration is
 performed.
-
-### All-PHP routing (why no nginx group is needed)
-
-The vhost has no `root`, `index`, `try_files` or static location. It passes every
-request to `router.php` with a fixed `SCRIPT_FILENAME`, so nginx never calls
-`stat()` or opens anything under the home — it only connects to the FPM socket.
-The router resolves the requested path with `realpath()`, rejects anything that
-escapes the docroot, then either includes the PHP file, streams a static file,
-or falls back to `index.php` for WordPress permalinks.
-
-Consequences to be aware of:
-
-- **Static assets are served by PHP**, so every CSS/JS/image request consumes an
-  FPM worker. Tenant pools use `pm.max_children = 30` to absorb a full page load.
-- Each pool has `open_basedir` set to `/home/<user>:/tmp` and a private
-  `.sessions` directory; the shared PHP session path is not used.
-- Symfony/nginx configs must never reintroduce `try_files $uri ...`, `index`, or
-  `location ~* \.(css|js|png)$` — those make nginx stat the home again.
-- The upside: an nginx-worker compromise cannot read any user's home directory.
-  The isolation boundary is the FPM pool user, which runs tenant code only.
 
 ## Database management
 

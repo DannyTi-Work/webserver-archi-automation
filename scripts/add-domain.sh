@@ -95,8 +95,9 @@ log "== add-domain.sh =="
 # require_root sets the SUDO array used by run_root; load_env is best-effort.
 require_root
 load_env || true
-# All-PHP layout: nginx only connects to the FPM socket. It never stats or
-# opens the docroot, so no nginx group is required on tenant files.
+# nginx worker identity: used for per-user docroot groups so nginx can read
+# static files while www-data and other local users cannot.
+read -r NGINX_USER NGINX_GROUP < <(nginx_runtime_identity)
 
 # Hestia-style owner: use the user's FPM socket, docroot base and DB prefix.
 owner_socket=""
@@ -226,9 +227,8 @@ for i in "${!domains[@]}"; do
   # 2. Docroot.
   run_root mkdir -p "$docroot"
   if [[ -n "$owner" ]]; then
-    # All-PHP layout: nginx never reads these files, so the group is the
-    # tenant's own group. Owner rwx, group r-x, everyone else nothing.
-    run_root chown -R "${owner}:${owner}" "$domain_root"
+    # Tenant docroot: owner rwx, nginx group r-x, everyone else nothing.
+    run_root chown -R "${owner}:${NGINX_GROUP}" "$domain_root"
     run_root find "$domain_root" -type d -exec chmod 0750 {} +
     run_root find "$domain_root" -type f -exec chmod 0640 {} +
   else
@@ -250,7 +250,7 @@ for i in "${!domains[@]}"; do
       info "WordPress template copied into $docroot"
     fi
     if [[ -n "$owner" ]]; then
-      run_root chown -R "${doc_owner}:${doc_owner}" "$docroot"
+      run_root chown -R "${doc_owner}:${NGINX_GROUP}" "$docroot"
       run_root find "$docroot" -type d -exec chmod 0750 {} +
       run_root find "$docroot" -type f -exec chmod 0640 {} +
     else
@@ -301,7 +301,7 @@ for i in "${!domains[@]}"; do
         { print }
       ' "$wc_tmp" > "$wc_final"
       wp_group="www-data"
-      [[ -n "$owner" ]] && wp_group="$owner"
+      [[ -n "$owner" ]] && wp_group="$NGINX_GROUP"
       run_root install -o "$doc_owner" -g "$wp_group" -m 0640 "$wc_final" "$wp_config"
       rm -f "$salts_tmp" "$wc_tmp" "$wc_final"
       info "wp-config.php generated for $domain (prefix ${slug}_wp_)"
@@ -327,22 +327,12 @@ PHP
       info "marker file already up to date — skipping"
     else
       marker_group="www-data"
-      [[ -n "$owner" ]] && marker_group="$owner"
+      [[ -n "$owner" ]] && marker_group="$NGINX_GROUP"
       run_root install -o "$doc_owner" -g "$marker_group" -m 0640 "$marker_tmp" "${docroot}/index.php"
       info "marker file created/updated at ${docroot}/index.php"
     fi
     rm -f "$marker_tmp"
   fi
-
-  # 3b. All-PHP front controller. nginx sends every request here with a fixed
-  #     SCRIPT_FILENAME and never stats or opens anything under the docroot.
-  router_tpl="${SCRIPT_DIR}/../templates/router.php.tpl"
-  [[ -f "$router_tpl" ]] || router_tpl="${REPO_ROOT}/templates/router.php.tpl"
-  [[ -f "$router_tpl" ]] || fail "router template missing: templates/router.php.tpl"
-  router_group="www-data"
-  [[ -n "$owner" ]] && router_group="$owner"
-  run_root install -o "$doc_owner" -g "$router_group" -m 0640 "$router_tpl" "${docroot}/router.php"
-  info "all-PHP router installed: ${docroot}/router.php"
 
   # 4. Database + least-privilege user. With --db, the database already exists
   #    in Database management — just record that this domain now uses it.

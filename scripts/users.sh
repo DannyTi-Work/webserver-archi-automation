@@ -132,14 +132,10 @@ listen.owner = ${NGINX_USER}
 listen.group = ${NGINX_GROUP}
 listen.mode = 0660
 pm = ondemand
-pm.max_children = 30
+pm.max_children = 5
 pm.process_idle_timeout = 10s
 pm.max_requests = 500
 chdir = ${home_dir}
-; All requests (including static assets) are served by PHP, so the tenant
-; worker needs enough children for a full page load of linked assets.
-php_admin_value[open_basedir] = ${home_dir}:/tmp
-php_admin_value[session.save_path] = ${home_dir}/.sessions
 POOL
   run_root install -o root -g root -m 0644 "$tmp" "$pool"
   rm -f "$tmp"
@@ -228,11 +224,10 @@ case "$cmd" in
     account_op "create user $user" useradd --home-dir "$home_dir" --create-home --shell /usr/sbin/nologin "$user" || \
       fail "could not create Linux user $user — account database may be locked"
 
-    # All-PHP layout: nginx never stats or opens this directory, so no nginx
-    # group is needed. Only the tenant worker (owner) can read/write here.
-    run_root chown "${user}:${user}" "$home_dir"
+    # The home itself is the isolation boundary: tenant worker owns it (rwx),
+    # nginx worker group can traverse and read static files (r-x), others none.
+    run_root chown "${user}:${NGINX_GROUP}" "$home_dir"
     run_root chmod 0750 "$home_dir"
-    run_root install -d -o "$user" -g "$user" -m 0700 "${home_dir}/.sessions"
 
     if [[ -z "$pass" ]]; then
       pass="$(gen_password)"
@@ -286,9 +281,8 @@ case "$cmd" in
     id -u "$user" >/dev/null 2>&1 || fail "Linux user $user is missing — recreate the user"
     # Repair home ownership/permissions too, not just the pool.
     if [[ -n "${home_dir:-}" && -d "$home_dir" ]]; then
-      run_root chown "${user}:${user}" "$home_dir"
+      run_root chown "${user}:${NGINX_GROUP}" "$home_dir"
       run_root chmod 0750 "$home_dir"
-      run_root install -d -o "$user" -g "$user" -m 0700 "${home_dir}/.sessions"
     fi
     for _wait in 1 2 3 4 5; do
       [[ -S "$socket" ]] && break
