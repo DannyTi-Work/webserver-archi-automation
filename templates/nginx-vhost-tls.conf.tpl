@@ -2,25 +2,25 @@ server {
     listen 443 ssl;
     server_name __SERVER_NAMES__;
 
-    root __DOCROOT__;
-    index index.php index.html;
-
     access_log /var/log/nginx/__DOMAIN__.access.log;
     error_log  /var/log/nginx/__DOMAIN__.error.log;
 
+    client_max_body_size 16m;
+
+    # All-PHP front controller: nginx never stats or opens a file under the
+    # tenant's home. SCRIPT_FILENAME is a literal string handed to PHP-FPM,
+    # not a path nginx resolves. No root, index, try_files or static location.
     location / {
-        try_files $uri $uri/ =404;
-    }
-
-    # Self-contained PHP handling (works with both Ubuntu and nginx.org layouts).
-    location ~ \.php$ {
         include fastcgi_params;
-        fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
-        fastcgi_param PATH_INFO $fastcgi_path_info;
-        fastcgi_pass unix:__PHP_SOCKET__;
+        fastcgi_param SCRIPT_FILENAME __DOCROOT__/router.php;
+        fastcgi_param SCRIPT_NAME /index.php;
+        fastcgi_pass  unix:__PHP_SOCKET__;
+        fastcgi_read_timeout 600;
+        fastcgi_send_timeout 600;
     }
 
-    location ~ /\.ht {
+    # Regex match on the URI only — no filesystem access.
+    location ~ /\. {
         deny all;
     }
 

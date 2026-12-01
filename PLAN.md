@@ -132,7 +132,7 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 
 - [x] `scripts/users.sh` — create/list/suspend/unsuspend/delete/passwd; real Linux user + home, dedicated PHP-FPM pool tested with `php-fpm -t`, bcrypt hash in gitignored `/var/lib/wsa/users/`, metadata records role/state/socket/DB prefix
 - [x] Suspend disables the FPM pool (fail-closed) and locks the user's DB accounts; unsuspend restores both
-- [x] `add-domain.sh --owner USER` uses `/home/<user>/<domain>/public_html`, the user's FPM socket and prefixed DB names; the home is `0750 <user>:<nginx-group>` so it is itself the isolation boundary; `databases.sh create --owner USER` prefixes DB names
+- [x] `add-domain.sh --owner USER` uses `/home/<user>/<domain>/public_html`, the user's FPM socket and prefixed DB names. An all-PHP `router.php` receives every request through a fixed `SCRIPT_FILENAME`, so nginx never stats/opens tenant files and the home can be `0750 <user>:<user>`; `databases.sh create --owner USER` prefixes DB names
 - [x] Per-domain ownership metadata (`/var/lib/wsa/sites/<domain>.meta`); status/smoke/remove read DOCROOT from it; existing untagged sites stay legacy and report owner `admin`
 - [x] Panel Users tab: inventory, create/suspend/unsuspend/delete, owner columns and selectors in Domains/Databases tabs
 
@@ -143,7 +143,7 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 - [x] Replace the single shared Basic Auth gate with per-user login using the bcrypt hashes in `/var/lib/wsa/users/<user>.htpasswd`: `login.php`, `logout.php`, session and role checks in `scripts/panel/actions.php`
 - [x] Scope the panel to the signed-in user: admin sees all domains/databases/users; a normal `user` only sees and manages resources whose `OWNER` matches. Domains, Databases, the user selector and every action endpoint are filtered/checked server-side
 - [x] Keep `admin` as a full-access role; sessions are rechecked against the user's `STATE` on every request, so suspend/delete takes effect immediately. The session cookie path `/_wsa-admin` also carries identity into a future phpMyAdmin under that path
-- [x] Tighten per-user docroots to `0750` and regular files to `0640`. The group is the nginx **worker** group (`nginx` on nginx.org layouts, `www-data` on the Ubuntu package), so only nginx can read static files; `www-data` and other local users cannot. `wp-config.php` is forced back to `0640` on every re-run.
+- [x] Tighten per-user docroots to `0750` and regular files to `0640`. With the all-PHP router nginx never opens tenant files, so the group is the tenant's own group — no nginx group and no ACL needed. `www-data` and other local users cannot read them; `wp-config.php` is forced back to `0640` on every re-run.
 - [x] Per-user PHP-FPM sockets are now owned by the nginx worker user/group (`listen.owner` / `listen.group`, mode `0660`), so `www-data` can no longer connect to tenant pools or inject a `/tmp/evil.php` FastCGI request. Sites owned by the same user still share one identity (documented limitation).
 
 ### Local-attack hardening (implemented)
@@ -155,7 +155,7 @@ Phase 0 is performed on the VPS itself, not on the developer's machine. From you
 - [x] `setup-panel.sh` now gates the panel vhost with `nginx -t` + conditional reload
 - [x] `uninstall-panel.sh` removes the panel pool, reloads FPM/nginx and keeps the (now unprivileged) service account
 - [ ] Move the panel FPM pool into its own systemd service so the `ProtectSystem=no` drop-in no longer applies to tenant pools (follow-up)
-- [ ] Add per-pool `open_basedir` and a private temp/session dir so socket regressions cannot be exploited via `/tmp` (follow-up). Paths must include `/home/<user>` (not `/var/www/<user>`), `/usr/share/phpmyadmin` and the panel temp dir.
+- [x] Per-pool `open_basedir` is now set to the tenant's home plus `/tmp`, with a private `.sessions` directory, so socket regressions cannot be exploited via `/tmp`. The panel pool is separate and still needs `/usr/share/phpmyadmin` and its own temp dir.
 - [ ] Re-run the core domain / database / user test cycle through the GUI after each change; confirm create, delete, suspend and unsuspend through the real panel, not only CLI harnesses
 
 ## phpMyAdmin under the panel path (implemented)
@@ -320,7 +320,7 @@ Benefits: each step can be run alone, failures are isolated, and adding an actio
 - **Control panels** — hard fail in preflight; they own web config and conflict with generated vhosts.
 - **Forgotten DNS** — the most common "script failure" is DNS not pointing at the VPS; preflight checks `dig` before every TLS step.
 - **Snapshot/reset procedure** — depends on the VPS provider; document the exact steps once known.
-- **PHP-FPM isolation** — per-user pools with sockets owned by the nginx worker group, and a dedicated `wsa-panel` account for the panel. `www-data` has no sudo and cannot connect to tenant sockets. A separate systemd service for the panel FPM master and per-pool `open_basedir` remain follow-ups.
+- **PHP-FPM isolation** — per-user pools with sockets owned by the nginx worker group, and a dedicated `wsa-panel` account for the panel. `www-data` has no sudo and cannot connect to tenant sockets. Tenant pools now use `open_basedir` plus a private session dir; a separate systemd service for the panel FPM master remains a follow-up.
 - **Shared WordPress template** — updating the shared template affects only **new** domains; existing sites update via wp-admin / wp-cli.
 - **Execution context** — every action module runs on the VPS itself. No client-side SSH wrapper or remote-install path is planned. Running the scripts on the dev machine (e.g. CachyOS) will correctly fail preflight at the OS / package-manager checks.
 
