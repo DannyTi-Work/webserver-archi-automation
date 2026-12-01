@@ -227,10 +227,12 @@ for i in "${!domains[@]}"; do
   # 2. Docroot.
   run_root mkdir -p "$docroot"
   if [[ -n "$owner" ]]; then
-    # Tenant docroot: owner rwx, nginx group r-x, everyone else nothing.
-    run_root chown -R "${owner}:${NGINX_GROUP}" "$domain_root"
-    run_root find "$domain_root" -type d -exec chmod 0750 {} +
-    run_root find "$domain_root" -type f -exec chmod 0640 {} +
+    # Tenant docroot: tenant owns it (0700), no one else can traverse.
+    # The tenant nginx runs as $owner and reads it directly; front nginx never
+    # touches it — it only proxies to the tenant unix socket.
+    run_root chown -R "${owner}:${owner}" "$domain_root"
+    run_root find "$domain_root" -type d -exec chmod 0700 {} +
+    run_root find "$domain_root" -type f -exec chmod 0600 {} +
   else
     # Legacy site: nginx reaches it via its www-data supplementary group.
     run_root chown -R "${doc_owner}:www-data" "$domain_root"
@@ -250,9 +252,9 @@ for i in "${!domains[@]}"; do
       info "WordPress template copied into $docroot"
     fi
     if [[ -n "$owner" ]]; then
-      run_root chown -R "${doc_owner}:${NGINX_GROUP}" "$docroot"
-      run_root find "$docroot" -type d -exec chmod 0750 {} +
-      run_root find "$docroot" -type f -exec chmod 0640 {} +
+      run_root chown -R "${doc_owner}:${owner}" "$docroot"
+      run_root find "$docroot" -type d -exec chmod 0700 {} +
+      run_root find "$docroot" -type f -exec chmod 0600 {} +
     else
       run_root chown -R "${doc_owner}:www-data" "$docroot"
       run_root find "$docroot" -type d -exec chmod 0755 {} +
@@ -300,9 +302,8 @@ for i in "${!domains[@]}"; do
         }
         { print }
       ' "$wc_tmp" > "$wc_final"
-      wp_group="www-data"
-      [[ -n "$owner" ]] && wp_group="$NGINX_GROUP"
-      run_root install -o "$doc_owner" -g "$wp_group" -m 0640 "$wc_final" "$wp_config"
+      wp_group="$owner"
+      run_root install -o "$doc_owner" -g "$wp_group" -m 0600 "$wc_final" "$wp_config"
       rm -f "$salts_tmp" "$wc_tmp" "$wc_final"
       info "wp-config.php generated for $domain (prefix ${slug}_wp_)"
     fi
@@ -326,9 +327,8 @@ PHP
        run_root cmp -s "$marker_tmp" "${docroot}/index.php"; then
       info "marker file already up to date — skipping"
     else
-      marker_group="www-data"
-      [[ -n "$owner" ]] && marker_group="$NGINX_GROUP"
-      run_root install -o "$doc_owner" -g "$marker_group" -m 0640 "$marker_tmp" "${docroot}/index.php"
+      marker_group="$owner"
+      run_root install -o "$doc_owner" -g "$marker_group" -m 0600 "$marker_tmp" "${docroot}/index.php"
       info "marker file created/updated at ${docroot}/index.php"
     fi
     rm -f "$marker_tmp"
@@ -383,63 +383,142 @@ PHP
   rm -f "$site_tmp"
   info "site metadata recorded (owner ${owner:-admin})"
 
-  # 4. nginx vhost from template.
-  if [[ -f "${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl" ]]; then
-    tpl="${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl"
-  else
-    tpl="${REPO_ROOT}/templates/nginx-vhost.conf.tpl"
-  fi
-  # Include www.<domain> in server_name when it resolves to this VPS so
-  # certbot can install a certificate covering both names.
-  server_names="${domain}"
-  www_ip="$(dig +short A "www.${domain}" @8.8.8.8 2>/dev/null | head -1 || true)"
-  if [[ -n "$www_ip" ]]; then
-    server_names="${domain} www.${domain}"
-  fi
-  vhost_tmp="$(mktemp)"
-  sed -e "s|__DOMAIN__|${domain}|g" \
-      -e "s|__SERVER_NAMES__|${server_names}|g" \
-      -e "s|__DOCROOT__|${docroot}|g" \
-      -e "s|__PHP_SOCKET__|${fpm_socket}|g" \
-      "$tpl" > "$vhost_tmp"
+  # 4. nginx vhost(s).
+  if [[ -n "$owner" ]]; then
+    # ---- Tenant-owned site: front nginx proxies to tenant socket; ---------
+    # ---- tenant nginx serves the domain block directly. -------------------
+    # Front vhost: proxy only, no root, no fastcgi, no access to tenant home.
+    if [[ -f "${SCRIPT_DIR}/../templates/nginx-vhost-proxy.conf.tpl" ]]; then
+      tpl="${SCRIPT_DIR}/../templates/nginx-vhost-proxy.conf.tpl"
+    else
+      tpl="${REPO_ROOT}/templates/nginx-vhost-proxy.conf.tpl"
+    fi
+    server_names="${domain}"
+    www_ip="$(dig +short A "www.${domain}" @8.8.8.8 2>/dev/null | head -1 || true)"
+    if [[ -n "$www_ip" ]]; then
+      server_names="${domain} www.${domain}"
+    fi
+    vhost_tmp="$(mktemp)"
+    sed -e "s|__DOMAIN__|${domain}|g" \
+        -e "s|__SERVER_NAMES__|${server_names}|g" \
+        -e "s|__USER__|${owner}|g" \
+        "$tpl" > "$vhost_tmp"
 
-  if [[ "$vhost_layout" == "sites" ]]; then
-    run_root mkdir -p "$NGINX_AVAIL" "$NGINX_ENABLED"
-    target="${NGINX_AVAIL}/${vhost_name}"
-    link="${NGINX_ENABLED}/${vhost_name}"
-  else
-    target="/etc/nginx/conf.d/${vhost_name}"
-    link=""
-  fi
+    if [[ "$vhost_layout" == "sites" ]]; then
+      run_root mkdir -p "$NGINX_AVAIL" "$NGINX_ENABLED"
+      target="${NGINX_AVAIL}/${vhost_name}"
+      link="${NGINX_ENABLED}/${vhost_name}"
+    else
+      target="/etc/nginx/conf.d/${vhost_name}"
+      link=""
+    fi
 
-  if run_root test -f "$target"; then
-    if run_root grep -q 'ssl_certificate' "$target"; then
-      # certbot owns the TLS directives now — never overwrite them.
-      info "vhost is TLS-enabled: $target — skipping (preserving certbot config)"
-    elif run_root cmp -s "$vhost_tmp" "$target"; then
-      info "vhost already up to date: $target — skipping"
+    if run_root test -f "$target"; then
+      if run_root grep -q 'ssl_certificate' "$target"; then
+        info "vhost is TLS-enabled: $target — skipping (preserving certbot config)"
+      elif run_root cmp -s "$vhost_tmp" "$target"; then
+        info "front vhost already up to date: $target — skipping"
+      else
+        run_root install -m 0644 "$vhost_tmp" "$target"
+        info "front vhost updated: $target"
+      fi
     else
       run_root install -m 0644 "$vhost_tmp" "$target"
-      info "vhost updated: $target"
+      info "front vhost created: $target"
     fi
-  else
-    run_root install -m 0644 "$vhost_tmp" "$target"
-    info "vhost created: $target"
-  fi
-  rm -f "$vhost_tmp"
+    rm -f "$vhost_tmp"
 
-  if [[ -n "$link" ]]; then
-    if run_root test -e "$link" || run_root test -L "$link"; then
-      info "site already enabled: $link"
+    if [[ -n "$link" ]]; then
+      if run_root test -e "$link" || run_root test -L "$link"; then
+        info "site already enabled: $link"
+      else
+        run_root ln -s "$target" "$link"
+        info "site enabled: $link"
+      fi
+    fi
+
+    # Tenant domain block: served by tenant nginx as $owner.
+    domain_block_tmp="$(mktemp)"
+    if [[ -f "${SCRIPT_DIR}/../templates/nginx-tenant-domain.conf.tpl" ]]; then
+      dtpl="${SCRIPT_DIR}/../templates/nginx-tenant-domain.conf.tpl"
     else
-      run_root ln -s "$target" "$link"
-      info "site enabled: $link"
+      dtpl="${REPO_ROOT}/templates/nginx-tenant-domain.conf.tpl"
     fi
-  fi
+    sed -e "s|__USER__|${owner}|g" \
+        -e "s|__DOMAIN__|${domain}|g" \
+        "$dtpl" > "$domain_block_tmp"
+    run_root install -o "$owner" -g "$owner" -m 0600 "$domain_block_tmp" \
+      "/home/${owner}/nginx/domains/${domain}.conf"
+    rm -f "$domain_block_tmp"
+    info "tenant domain block installed for $owner/$domain"
 
-  # 5. Config-test gate, then conditional reload (never a blind restart).
-  config_test "nginx" nginx -t
-  reload_service nginx
+    # Reload front nginx + tenant nginx (picks up the new domain block).
+    config_test "nginx" nginx -t
+    reload_service nginx
+    wait_for_user_bus "$owner"
+    user_systemctl "$owner" reload nginx-tenant.service 2>/dev/null || \
+      user_systemctl "$owner" start nginx-tenant.service
+    info "tenant nginx reloaded for $owner"
+
+  else
+    # ---- Legacy site: front nginx serves PHP directly via FPM socket. -----
+    if [[ -f "${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl" ]]; then
+      tpl="${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl"
+    else
+      tpl="${REPO_ROOT}/templates/nginx-vhost.conf.tpl"
+    fi
+    # Include www.<domain> in server_name when it resolves to this VPS so
+    # certbot can install a certificate covering both names.
+    server_names="${domain}"
+    www_ip="$(dig +short A "www.${domain}" @8.8.8.8 2>/dev/null | head -1 || true)"
+    if [[ -n "$www_ip" ]]; then
+      server_names="${domain} www.${domain}"
+    fi
+    vhost_tmp="$(mktemp)"
+    sed -e "s|__DOMAIN__|${domain}|g" \
+        -e "s|__SERVER_NAMES__|${server_names}|g" \
+        -e "s|__DOCROOT__|${docroot}|g" \
+        -e "s|__PHP_SOCKET__|${fpm_socket}|g" \
+        "$tpl" > "$vhost_tmp"
+
+    if [[ "$vhost_layout" == "sites" ]]; then
+      run_root mkdir -p "$NGINX_AVAIL" "$NGINX_ENABLED"
+      target="${NGINX_AVAIL}/${vhost_name}"
+      link="${NGINX_ENABLED}/${vhost_name}"
+    else
+      target="/etc/nginx/conf.d/${vhost_name}"
+      link=""
+    fi
+
+    if run_root test -f "$target"; then
+      if run_root grep -q 'ssl_certificate' "$target"; then
+        # certbot owns the TLS directives now — never overwrite them.
+        info "vhost is TLS-enabled: $target — skipping (preserving certbot config)"
+      elif run_root cmp -s "$vhost_tmp" "$target"; then
+        info "vhost already up to date: $target — skipping"
+      else
+        run_root install -m 0644 "$vhost_tmp" "$target"
+        info "vhost updated: $target"
+      fi
+    else
+      run_root install -m 0644 "$vhost_tmp" "$target"
+      info "vhost created: $target"
+    fi
+    rm -f "$vhost_tmp"
+
+    if [[ -n "$link" ]]; then
+      if run_root test -e "$link" || run_root test -L "$link"; then
+        info "site already enabled: $link"
+      else
+        run_root ln -s "$target" "$link"
+        info "site enabled: $link"
+      fi
+    fi
+
+    # 5. Config-test gate, then conditional reload (never a blind restart).
+    config_test "nginx" nginx -t
+    reload_service nginx
+  fi
 
   log "done: $domain (app $dom_app, docroot $docroot, DB $db, user $dbuser)"
 done

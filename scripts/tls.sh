@@ -120,6 +120,23 @@ site_docroot() {
   printf '/var/www/%s/public_html' "$domain"
 }
 
+# The tenant user who owns this site (empty for legacy/admin sites).
+site_owner() {
+  local meta="/var/lib/wsa/sites/${domain}.meta" owner
+  if [[ -f "$meta" ]]; then
+    owner="$(grep -m1 '^OWNER=' "$meta" 2>/dev/null | cut -d= -f2-)"
+    [[ -n "$owner" && "$owner" != "admin" ]] && { printf '%s' "$owner"; return 0; }
+  fi
+  printf ''
+}
+
+# Tenant nginx unix socket for an owner site.
+site_tenant_socket() {
+  local owner
+  owner="$(site_owner)"
+  [[ -n "$owner" ]] && printf '/run/web/%s/nginx.sock' "$owner"
+}
+
 stale_reason=""
 # Detect a vhost left with SSL directives after the cert was deleted.
 if [[ -f "$vhost_conf" ]] && grep -q 'ssl_certificate' "$vhost_conf" && \
@@ -192,32 +209,57 @@ if [[ -n "$stale_reason" ]]; then
 
   # certbot's --nginx plugin leaves SSL directives in the vhost pointing at
   # the deleted cert. Restore a clean HTTP-only vhost from the template first.
-  tpl="${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl"
-  [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost.conf.tpl"
-  fpm_socket="$(site_fpm_socket)"
-  docroot="$(site_docroot)"
-  if [[ -n "$fpm_socket" && -f "$tpl" ]]; then
-    # Match add-domain.sh: include www.<domain> only when it resolves here,
-    # otherwise the placeholder would be written literally into server_name
-    # and status.sh would report "__SERVER_NAMES__" as a bogus domain.
-    server_names="${domain}"
-    www_ip="$(dig +short A "www.${domain}" @8.8.8.8 2>/dev/null | head -1 || true)"
-    [[ -n "$www_ip" ]] && server_names="${domain} www.${domain}"
-    clean_tmp="$(mktemp)"
-    sed -e "s|__DOMAIN__|${domain}|g" \
-        -e "s|__SERVER_NAMES__|${server_names}|g" \
-        -e "s|__DOCROOT__|${docroot}|g" \
-        -e "s|__PHP_SOCKET__|${fpm_socket}|g" \
-        "$tpl" > "$clean_tmp"
-    if [[ -d /etc/nginx/sites-available ]]; then
-      run_root install -m 0644 "$clean_tmp" "/etc/nginx/sites-available/${domain}.conf"
-    else
-      run_root install -m 0644 "$clean_tmp" "/etc/nginx/conf.d/${domain}.conf"
+  owner="$(site_owner)"
+  if [[ -n "$owner" ]]; then
+    # Tenant-owned site: front vhost proxies to tenant socket.
+    tpl="${SCRIPT_DIR}/../templates/nginx-vhost-proxy.conf.tpl"
+    [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost-proxy.conf.tpl"
+    tenant_sock="$(site_tenant_socket)"
+    if [[ -n "$tenant_sock" && -S "$tenant_sock" && -f "$tpl" ]]; then
+      server_names="${domain}"
+      www_ip="$(dig +short A "www.${domain}" @8.8.8.8 2>/dev/null | head -1 || true)"
+      [[ -n "$www_ip" ]] && server_names="${domain} www.${domain}"
+      clean_tmp="$(mktemp)"
+      sed -e "s|__DOMAIN__|${domain}|g" \
+          -e "s|__SERVER_NAMES__|${server_names}|g" \
+          -e "s|__USER__|${owner}|g" \
+          "$tpl" > "$clean_tmp"
+      if [[ -d /etc/nginx/sites-available ]]; then
+        run_root install -m 0644 "$clean_tmp" "/etc/nginx/sites-available/${domain}.conf"
+      else
+        run_root install -m 0644 "$clean_tmp" "/etc/nginx/conf.d/${domain}.conf"
+      fi
+      rm -f "$clean_tmp"
+      info "restored clean HTTP-only proxy vhost for $domain (tenant $owner)"
+      config_test "nginx (post-restore)" nginx -t
+      reload_service nginx
     fi
-    rm -f "$clean_tmp"
-    info "restored clean HTTP-only vhost for $domain"
-    config_test "nginx (post-restore)" nginx -t
-    reload_service nginx
+  else
+    # Legacy site: front nginx serves PHP via shared FPM socket.
+    tpl="${SCRIPT_DIR}/../templates/nginx-vhost.conf.tpl"
+    [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost.conf.tpl"
+    fpm_socket="$(site_fpm_socket)"
+    docroot="$(site_docroot)"
+    if [[ -n "$fpm_socket" && -f "$tpl" ]]; then
+      server_names="${domain}"
+      www_ip="$(dig +short A "www.${domain}" @8.8.8.8 2>/dev/null | head -1 || true)"
+      [[ -n "$www_ip" ]] && server_names="${domain} www.${domain}"
+      clean_tmp="$(mktemp)"
+      sed -e "s|__DOMAIN__|${domain}|g" \
+          -e "s|__SERVER_NAMES__|${server_names}|g" \
+          -e "s|__DOCROOT__|${docroot}|g" \
+          -e "s|__PHP_SOCKET__|${fpm_socket}|g" \
+          "$tpl" > "$clean_tmp"
+      if [[ -d /etc/nginx/sites-available ]]; then
+        run_root install -m 0644 "$clean_tmp" "/etc/nginx/sites-available/${domain}.conf"
+      else
+        run_root install -m 0644 "$clean_tmp" "/etc/nginx/conf.d/${domain}.conf"
+      fi
+      rm -f "$clean_tmp"
+      info "restored clean HTTP-only vhost for $domain"
+      config_test "nginx (post-restore)" nginx -t
+      reload_service nginx
+    fi
   fi
 fi
 if [[ -n "${LE_EMAIL:-}" ]]; then
@@ -245,21 +287,37 @@ config_test "nginx (pre-certbot)" nginx -t
 # never re-issues — renewals update the same files and the deploy hook reloads
 # nginx, so no Let's Encrypt quota is consumed just to restore the config.
 deploy_existing_cert() {
-  local tpl fpm tmp server_names
-  tpl="${SCRIPT_DIR}/../templates/nginx-vhost-tls.conf.tpl"
-  [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost-tls.conf.tpl"
-  [[ -f "$tpl" ]] || fail "TLS vhost template missing: templates/nginx-vhost-tls.conf.tpl"
-  fpm="$(site_fpm_socket)"
-  [[ -n "$fpm" ]] || fail "no PHP-FPM socket found — was setup.sh run?"
-  docroot="$(site_docroot)"
+  local tpl tmp server_names owner tenant_sock
+  owner="$(site_owner)"
+  if [[ -n "$owner" ]]; then
+    # Tenant-owned site: TLS terminates at front nginx, proxies to tenant socket.
+    tpl="${SCRIPT_DIR}/../templates/nginx-vhost-tls-proxy.conf.tpl"
+    [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost-tls-proxy.conf.tpl"
+    [[ -f "$tpl" ]] || fail "TLS proxy vhost template missing: templates/nginx-vhost-tls-proxy.conf.tpl"
+    tenant_sock="$(site_tenant_socket)"
+    [[ -n "$tenant_sock" && -S "$tenant_sock" ]] || \
+      fail "no tenant nginx socket for $owner — was scripts/users.sh create $owner run?"
+  else
+    # Legacy site: TLS terminates at front nginx, PHP via shared FPM socket.
+    tpl="${SCRIPT_DIR}/../templates/nginx-vhost-tls.conf.tpl"
+    [[ -f "$tpl" ]] || tpl="${REPO_ROOT}/templates/nginx-vhost-tls.conf.tpl"
+    [[ -f "$tpl" ]] || fail "TLS vhost template missing: templates/nginx-vhost-tls.conf.tpl"
+    tenant_sock="$(site_fpm_socket)"
+    [[ -n "$tenant_sock" ]] || fail "no PHP-FPM socket found — was setup.sh run?"
+  fi
   server_names="$domain"
   [[ " ${domain_args[*]} " == *" -d www.${domain} "* ]] && server_names="${domain} www.${domain}"
   tmp="$(mktemp)"
   sed -e "s|__DOMAIN__|${domain}|g" \
       -e "s|__SERVER_NAMES__|${server_names}|g" \
-      -e "s|__DOCROOT__|${docroot}|g" \
-      -e "s|__PHP_SOCKET__|${fpm}|g" \
       "$tpl" > "$tmp"
+  if [[ -n "$owner" ]]; then
+    sed -i "s|__USER__|${owner}|g" "$tmp"
+  else
+    docroot="$(site_docroot)"
+    sed -i -e "s|__DOCROOT__|${docroot}|g" \
+           -e "s|__PHP_SOCKET__|${tenant_sock}|g" "$tmp"
+  fi
   run_root install -m 0644 "$tmp" "$vhost_conf"
   rm -f "$tmp"
   info "installed existing certificate into $vhost_conf (no re-issuance)"

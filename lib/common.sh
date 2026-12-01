@@ -190,6 +190,32 @@ symlink_if_missing() {
 }
 
 # ---------------------------------------------------------------------------
+# Per-user systemd --user management (tenant nginx)
+# ---------------------------------------------------------------------------
+
+# Run `systemctl --user <args>` as the given user. Used by root-run scripts
+# (add-domain, remove-domain) to reload/start a tenant's nginx instance.
+user_systemctl() {
+  local user="$1"; shift
+  local uid
+  uid="$(id -u "$user")" || fail "no such user: $user"
+  sudo -u "$user" env XDG_RUNTIME_DIR="/run/user/$uid" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+    systemctl --user "$@"
+}
+
+# Wait for a user's D-Bus socket so systemctl --user can connect.
+wait_for_user_bus() {
+  local user="$1" uid waited=0
+  uid="$(id -u "$user")" || fail "no such user: $user"
+  while [[ ! -S "/run/user/$uid/bus" && $waited -lt 30 ]]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  [[ -S "/run/user/$uid/bus" ]] || fail "user bus not available for $user (uid $uid)"
+}
+
+# ---------------------------------------------------------------------------
 # Secrets
 # ---------------------------------------------------------------------------
 gen_password() {

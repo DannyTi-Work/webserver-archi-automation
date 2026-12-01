@@ -101,7 +101,21 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# 4. nginx
+# 4. wsafront group — front nginx reaches tenant sockets through this group.
+#    Members: www-data (front nginx worker) + every tenant user.
+#    Tenant homes stay 0700 tenant:tenant, so wsafront membership grants
+#    socket connect access only, never home traversal.
+# ---------------------------------------------------------------------------
+run_root getent group wsafront >/dev/null 2>&1 || run_root groupadd --system wsafront
+if ! id -nG www-data 2>/dev/null | tr ' ' '\n' | grep -qx wsafront; then
+  run_root usermod -aG wsafront www-data
+  info "added www-data to wsafront group"
+else
+  info "www-data already in wsafront group"
+fi
+
+# ---------------------------------------------------------------------------
+# 5. nginx
 # ---------------------------------------------------------------------------
 ensure_packages nginx
 enable_service nginx

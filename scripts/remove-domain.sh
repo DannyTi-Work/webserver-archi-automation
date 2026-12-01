@@ -53,9 +53,12 @@ done
 [[ -n "$db_meta" ]] || db_meta="/var/lib/wsa/databases/${db}.meta"
 docroot="/var/www/${domain}"
 site_meta="/var/lib/wsa/sites/${domain}.meta"
+owner=""
 if [[ -f "$site_meta" ]]; then
   meta_docroot="$(grep -m1 '^DOCROOT=' "$site_meta" | cut -d= -f2-)"
   [[ -n "$meta_docroot" ]] && docroot="$(dirname -- "$meta_docroot")"
+  owner="$(grep -m1 '^OWNER=' "$site_meta" | cut -d= -f2-)"
+  [[ "$owner" == "admin" ]] && owner=""
 fi
 vhost_sites="/etc/nginx/sites-available/${domain}.conf"
 link_sites="/etc/nginx/sites-enabled/${domain}.conf"
@@ -97,9 +100,25 @@ else
   info "no vhost found — skipping"
 fi
 
+# Remove the tenant domain block for owner sites.
+if [[ -n "$owner" ]]; then
+  tenant_domain_block="/home/${owner}/nginx/domains/${domain}.conf"
+  if run_root test -f "$tenant_domain_block"; then
+    run_root rm -f "$tenant_domain_block"
+    info "tenant domain block removed: $tenant_domain_block"
+  fi
+fi
+
 # 2. nginx config gate BEFORE reload — if it fails, config is left untouched.
 config_test "nginx" nginx -t
 reload_service nginx
+
+# Reload tenant nginx for owner sites (picks up removed domain block).
+if [[ -n "$owner" ]]; then
+  wait_for_user_bus "$owner"
+  user_systemctl "$owner" reload nginx-tenant.service 2>/dev/null || \
+    info "tenant nginx reload skipped for $owner (not running)"
+fi
 
 # 3. Remove docroot + per-domain logs.
 if run_root test -d "$docroot"; then

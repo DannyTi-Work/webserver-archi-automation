@@ -120,6 +120,8 @@ account_op() {
 
 # Render a user's PHP-FPM pool from metadata. Used by create and by ensure
 # (which repairs a missing pool, e.g. after an interrupted delete).
+# The pool and its socket are owned by the tenant user: only the tenant's own
+# nginx may connect; www-data and other local users cannot.
 write_pool() {
   local user="$1" socket="$2" home_dir="$3" pool="$4" tmp
   tmp="$(mktemp)"
@@ -128,17 +130,138 @@ write_pool() {
 user = ${user}
 group = ${user}
 listen = ${socket}
-listen.owner = ${NGINX_USER}
-listen.group = ${NGINX_GROUP}
+listen.owner = ${user}
+listen.group = ${user}
 listen.mode = 0660
 pm = ondemand
 pm.max_children = 5
 pm.process_idle_timeout = 10s
 pm.max_requests = 500
 chdir = ${home_dir}
+php_admin_value[open_basedir] = /home/${user}:/tmp
 POOL
   run_root install -o root -g root -m 0644 "$tmp" "$pool"
   rm -f "$tmp"
+}
+
+# ---------------------------------------------------------------------------
+# Tenant nginx lifecycle (per-user, systemd --user)
+# ---------------------------------------------------------------------------
+
+# Ensure the wsafront group exists; front nginx (www-data) joins it so it can
+# connect to tenant sockets without being able to traverse tenant homes.
+wsafront_ensure_group() {
+  run_root getent group wsafront >/dev/null 2>&1 || run_root groupadd --system wsafront
+  if ! id -nG www-data 2>/dev/null | tr ' ' '\n' | grep -qx wsafront; then
+    run_root usermod -aG wsafront www-data
+    info "added www-data to wsafront group"
+  fi
+  if ! id -nG "$1" 2>/dev/null | tr ' ' '\n' | grep -qx wsafront; then
+    run_root usermod -aG wsafront "$1"
+    info "added $1 to wsafront group"
+  fi
+}
+
+# Enable linger so the user's systemd --user manager survives logout and can
+# start tenant nginx on boot.
+enable_user_linger() {
+  local user="$1"
+  run_root loginctl enable-linger "$user" >/dev/null 2>&1 || true
+  info "linger enabled for $user"
+}
+
+# Wait for the user's D-Bus socket so systemctl --user can connect.
+wait_for_user_bus() {
+  local user="$1" uid
+  uid="$(id -u "$user")"
+  local waited=0
+  while [[ ! -S "/run/user/$uid/bus" && $waited -lt 30 ]]; do
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if [[ ! -S "/run/user/$uid/bus" ]]; then
+    fail "user bus not available for $user (uid $uid) — systemctl --user cannot connect"
+  fi
+}
+
+# Run a systemctl --user command as the target user.
+tenant_systemctl() {
+  local user="$1"; shift
+  local uid
+  uid="$(id -u "$user")"
+  wait_for_user_bus "$user"
+  sudo -u "$user" env XDG_RUNTIME_DIR="/run/user/$uid" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
+    systemctl --user "$@"
+}
+
+# Render the tenant's main nginx.conf (no `user` directive: master already runs
+# as the tenant via systemd --user).
+write_tenant_nginx_main() {
+  local user="$1" tmp
+  tmp="$(mktemp)"
+  sed -e "s|__USER__|${user}|g" \
+      "${REPO_ROOT}/templates/nginx-tenant.conf.tpl" > "$tmp"
+  run_root install -o "$user" -g "$user" -m 0600 "$tmp" "/home/${user}/nginx/nginx.conf"
+  rm -f "$tmp"
+}
+
+# Render a per-domain block included by the tenant nginx.
+write_tenant_nginx_domain() {
+  local user="$1" domain="$2" tmp
+  tmp="$(mktemp)"
+  sed -e "s|__USER__|${user}|g" \
+      -e "s|__DOMAIN__|${domain}|g" \
+      "${REPO_ROOT}/templates/nginx-tenant-domain.conf.tpl" > "$tmp"
+  run_root install -o "$user" -g "$user" -m 0600 "$tmp" "/home/${user}/nginx/domains/${domain}.conf"
+  rm -f "$tmp"
+}
+
+# Render the systemd --user unit for the tenant nginx.
+write_tenant_systemd_unit() {
+  local user="$1" tmp
+  tmp="$(mktemp)"
+  sed -e "s|__USER__|${user}|g" \
+      "${REPO_ROOT}/templates/nginx-tenant.service.tpl" > "$tmp"
+  run_root install -o "$user" -g "$user" -m 0644 "$tmp" \
+    "/home/${user}/.config/systemd/user/nginx-tenant.service"
+  rm -f "$tmp"
+}
+
+# Render tmpfiles.d entry so /run/web/<user> survives reboot.
+write_tmpfiles_webuser() {
+  local user="$1" tmp
+  tmp="$(mktemp)"
+  sed -e "s|__USER__|${user}|g" \
+      "${REPO_ROOT}/templates/tmpfiles-webuser.conf.tpl" > "$tmp"
+  run_root install -o root -g root -m 0644 "$tmp" "/etc/tmpfiles.d/wsa-webuser-${user}.conf"
+  rm -f "$tmp"
+  run_root systemd-tmpfiles --create "/etc/tmpfiles.d/wsa-webuser-${user}.conf"
+}
+
+# Start (or restart) the tenant nginx under systemd --user.
+start_tenant_nginx() {
+  local user="$1"
+  write_tenant_systemd_unit "$user"
+  tenant_systemctl "$user" daemon-reload
+  if tenant_systemctl "$user" is-active --quiet nginx-tenant.service 2>/dev/null; then
+    tenant_systemctl "$user" restart nginx-tenant.service
+    info "tenant nginx restarted for $user"
+  else
+    tenant_systemctl "$user" enable --now nginx-tenant.service
+    info "tenant nginx started for $user"
+  fi
+}
+
+# Stop the tenant nginx (used by suspend/delete).
+stop_tenant_nginx() {
+  local user="$1"
+  if tenant_systemctl "$user" is-active --quiet nginx-tenant.service 2>/dev/null; then
+    tenant_systemctl "$user" stop nginx-tenant.service
+    info "tenant nginx stopped for $user"
+  else
+    info "tenant nginx not active for $user"
+  fi
 }
 
 # Count domains / databases owned by a user (from their metadata).
@@ -224,10 +347,11 @@ case "$cmd" in
     account_op "create user $user" useradd --home-dir "$home_dir" --create-home --shell /usr/sbin/nologin "$user" || \
       fail "could not create Linux user $user — account database may be locked"
 
-    # The home itself is the isolation boundary: tenant worker owns it (rwx),
-    # nginx worker group can traverse and read static files (r-x), others none.
-    run_root chown "${user}:${NGINX_GROUP}" "$home_dir"
-    run_root chmod 0750 "$home_dir"
+    # The home itself is the isolation boundary: tenant owns it (rwx), no one
+    # else can traverse (0700). The front nginx (www-data) reaches the tenant
+    # only via the wsafront group on the socket — never via the home.
+    run_root chown "${user}:${user}" "$home_dir"
+    run_root chmod 0700 "$home_dir"
 
     if [[ -z "$pass" ]]; then
       pass="$(gen_password)"
@@ -241,6 +365,19 @@ case "$cmd" in
 
     write_pool "$user" "$socket" "$home_dir" "$pool"
     fpm_gate_and_reload
+
+    # Tenant nginx: per-user systemd --user instance, master+workers as $user.
+    wsafront_ensure_group "$user"
+    enable_user_linger "$user"
+    run_root install -o "$user" -g "$user" -m 0700 -d \
+      "/home/${user}/nginx" \
+      "/home/${user}/nginx/tmp" \
+      "/home/${user}/nginx/domains" \
+      "/home/${user}/.config/systemd/user"
+    write_tenant_nginx_main "$user"
+    write_tmpfiles_webuser "$user"
+    start_tenant_nginx "$user"
+
     write_meta "$user" "$role" active "$home_dir" "$socket" "$pool"
     if [[ -f "${USERS_DIR}/${user}.password" ]]; then
       info "generated login password saved at ${USERS_DIR}/${user}.password (mode 600)"
@@ -269,21 +406,32 @@ case "$cmd" in
       # from www-data-owned sockets to nginx-owned ones).
       cur_owner="$(grep -m1 '^listen.owner[[:space:]]*=' "$pool" | sed 's/^[^=]*=[[:space:]]*//')"
       cur_group="$(grep -m1 '^listen.group[[:space:]]*=' "$pool" | sed 's/^[^=]*=[[:space:]]*//')"
-      [[ "$cur_owner" == "$NGINX_USER" && "$cur_group" == "$NGINX_GROUP" ]] || need_write=1
+      [[ "$cur_owner" == "$user" && "$cur_group" == "$user" ]] || need_write=1
     fi
     if (( need_write )); then
       write_pool "$user" "$socket" "${home_dir:-/home/$user}" "$pool"
       fpm_gate_and_reload
-      info "PHP-FPM pool for $user written (socket owner $NGINX_USER, group $NGINX_GROUP)"
+      info "PHP-FPM pool for $user written (socket owner $user, group $user)"
     else
       info "PHP-FPM pool already present and current for $user"
     fi
     id -u "$user" >/dev/null 2>&1 || fail "Linux user $user is missing — recreate the user"
     # Repair home ownership/permissions too, not just the pool.
     if [[ -n "${home_dir:-}" && -d "$home_dir" ]]; then
-      run_root chown "${user}:${NGINX_GROUP}" "$home_dir"
-      run_root chmod 0750 "$home_dir"
+      run_root chown "${user}:${user}" "$home_dir"
+      run_root chmod 0700 "$home_dir"
     fi
+    # Ensure tenant nginx runtime dirs and config exist.
+    wsafront_ensure_group "$user"
+    enable_user_linger "$user"
+    run_root install -o "$user" -g "$user" -m 0700 -d \
+      "/home/${user}/nginx" \
+      "/home/${user}/nginx/tmp" \
+      "/home/${user}/nginx/domains" \
+      "/home/${user}/.config/systemd/user"
+    write_tenant_nginx_main "$user"
+    write_tmpfiles_webuser "$user"
+    start_tenant_nginx "$user"
     for _wait in 1 2 3 4 5; do
       [[ -S "$socket" ]] && break
       sleep 1
@@ -314,6 +462,14 @@ case "$cmd" in
     else
       info "no pool file to ${cmd} for $user"
     fi
+
+    # Suspend stops the tenant nginx; unsuspend restarts it.
+    if [[ "$cmd" == "suspend" ]]; then
+      stop_tenant_nginx "$user"
+    else
+      start_tenant_nginx "$user"
+    fi
+
     meta_set "$(meta_path "$user")" STATE "$state"
     log "done: user $user $state"
     ;;
@@ -348,6 +504,12 @@ case "$cmd" in
       [[ -n "$p" && -f "$p" ]] && run_root rm -f "$p"
     done
     fpm_gate_and_reload
+
+    # Tear down tenant nginx: stop the user service, remove its configs.
+    stop_tenant_nginx "$user"
+    run_root rm -f "/etc/tmpfiles.d/wsa-webuser-${user}.conf"
+    run_root systemd-tmpfiles --clean "/etc/tmpfiles.d/wsa-webuser-${user}.conf" 2>/dev/null || true
+    run_root rm -rf "/home/${user}/nginx" "/home/${user}/.config/systemd/user/nginx-tenant.service"
     if id -u "$user" >/dev/null 2>&1; then
       account_op "delete user $user" userdel -r "$user" || warn "could not remove Linux user $user — remove it manually"
     fi
